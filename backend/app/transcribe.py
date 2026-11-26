@@ -292,12 +292,18 @@ def _align_one(
     out_segs = aligned.get("segments", [])
     if not out_segs:
         return _synthesize_words(raw_seg["text"], raw_seg["start"], raw_seg["end"])
-    s = out_segs[0]
-    seg_start = float(s.get("start", raw_seg["start"]))
-    seg_end = float(s.get("end", raw_seg["end"]))
-    words = _interpolate_word_timings(s.get("words", []) or [], seg_start, seg_end)
+    # WhisperX splits a segment into sentences; the words of every sentence
+    # belong to this segment.
+    words: list[Word] = []
+    for s in out_segs:
+        seg_start = float(s.get("start", raw_seg["start"]))
+        seg_end = float(s.get("end", raw_seg["end"]))
+        part = _interpolate_word_timings(s.get("words", []) or [], seg_start, seg_end)
+        if not part:
+            part = _synthesize_words(str(s.get("text", "")), seg_start, seg_end)
+        words.extend(part)
     if not words:
-        words = _synthesize_words(raw_seg["text"], seg_start, seg_end)
+        words = _synthesize_words(raw_seg["text"], raw_seg["start"], raw_seg["end"])
     return words
 
 

@@ -185,6 +185,7 @@ type Actions = {
       display_mode?: DisplayMode;
       extra_segments?: Segment[] | Record<string, Segment[]>;
       subtitle_track?: SubtitleTrack;
+      watermark?: boolean | null;
     } | null;
   }) => void;
   setLoop: (v: boolean) => void;
@@ -405,6 +406,7 @@ export const useStore = create<State & Actions>()(
             : { in_sec: 0, out_sec: 0, loop: false },
           audio: { sourceVolume, extras },
           useSubs: p?.use_subs ?? s.useSubs,
+          watermark: p?.watermark ?? s.watermark,
         };
       }),
       setStyle: (patch) => set((s) => ({ style: { ...s.style, ...patch } })),

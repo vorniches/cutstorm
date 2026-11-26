@@ -8,6 +8,14 @@ function fmtTimestamp(t: number): string {
   return `${m}:${s.toString().padStart(2, "0")}.${cs.toString().padStart(2, "0")}`;
 }
 
+// Segment text wraps onto as many lines as it needs, so a whole line can be read and edited at once.
+// Enter does not add a line break: subtitles are laid out by the renderer.
+function autosize(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
 export function SegmentList() {
   const segments = useStore((s) => s.segments);
   const segmentsSource = useStore((s) => s.segmentsSource);
@@ -129,12 +137,14 @@ export function SegmentList() {
                     }
                   />
                 </div>
-                <input
-                  type="text"
+                <textarea
                   className="segment-text"
+                  rows={1}
                   value={seg.text}
                   data-testid={`segment-${i}-text`}
-                  onChange={(e) => updateSegment(i, { text: e.target.value })}
+                  ref={autosize}
+                  onChange={(e) => { autosize(e.target); updateSegment(i, { text: e.target.value }); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
                 />
                 <button
                   className="segment-del"

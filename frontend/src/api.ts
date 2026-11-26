@@ -27,6 +27,8 @@ export type ProjectStatePayload = {
   updated_at?: number;
   extra_segments?: Record<string, Segment[]> | Segment[];
   subtitle_track?: string;
+  watermark?: boolean | null;
+  preset?: string | null;
 };
 
 const API_BASE = "";

@@ -154,6 +154,9 @@ class ExtraTrackRef(BaseModel):
     `uploads/extra_<id>.<ext>` written by /api/extra-audio."""
     id: str = Field(..., min_length=16, max_length=16, pattern=r"^[a-f0-9]{16}$")
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    # Display label and length, kept so a reopened project shows its tracks.
+    name: str | None = None
+    duration: float | None = None
 
 
 class AudioMix(BaseModel):
@@ -205,6 +208,10 @@ class ProjectState(BaseModel):
     # forms are accepted on read; new writes always use the dict form.
     extra_segments: dict[str, list[Segment]] | list[Segment] | None = None
     subtitle_track: SubtitleTrack | None = None
+    # Burn the watermark on export. None = editor default (on).
+    watermark: bool | None = None
+    # Name of the preset the project was created from (informational).
+    preset: str | None = None
 
 
 UpdateSegmentsRequest.model_rebuild()
@@ -243,6 +250,28 @@ class ExportRequest(BaseModel):
     # repetition across each loop iteration, extra segments ride the master
     # extra-audio timeline as-is).
     subtitle_track: SubtitleTrack = "source"
+
+
+class ProjectTrackSpec(BaseModel):
+    """One audio file in a `POST /api/projects` call, in upload order."""
+    role: str = Field(default="extra", min_length=1, max_length=32)
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+
+
+class ProjectManifest(BaseModel):
+    """JSON `manifest` field of `POST /api/projects`."""
+    name: str | None = None
+    preset: str | None = None
+    language: str | None = None
+    model: str | None = None
+    # Role of the track whose transcript becomes the subtitles; "source"
+    # transcribes the video's own audio; None leaves subtitles empty.
+    subtitles: str | None = "source"
+    source_volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    tracks: list[ProjectTrackSpec] = Field(default_factory=list)
+    # Ready subtitles for the `subtitles` track (for example the script's own words timed to the voice);
+    # when given, nothing is transcribed.
+    segments: list[Segment] | None = None
 
 
 class ExportResponse(BaseModel):

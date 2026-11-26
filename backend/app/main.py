@@ -38,6 +38,7 @@ from .models import (
     ExportResponse,
     ExtraAudioResponse,
     FetchUrlRequest,
+    ProjectManifest,
     Segment,
     TranscribeResponse,
     TranscriptSummary,
@@ -45,6 +46,7 @@ from .models import (
     Word,
 )
 from .transcribe import _get_fw_model, probe, transcribe, transcribe_stream
+from .presets import PRESETS, preset_project
 
 UPLOADS_DIR = Path(os.environ.get("UPLOADS_DIR", "/data/uploads"))
 OUTPUTS_DIR = Path(os.environ.get("OUTPUTS_DIR", "/data/outputs"))
@@ -1431,11 +1433,9 @@ def cancel_transcribe_extra(extra_audio_id: str) -> dict:
     return {"ok": True, "cancelled": True}
 
 
-@app.post("/api/extra-audio", response_model=ExtraAudioResponse)
-async def api_extra_audio(
-    file: UploadFile = File(...),
-) -> ExtraAudioResponse:
-    """Upload an extra audio track for the mix. Video files rejected."""
+def _store_extra_audio(file: UploadFile) -> ExtraAudioResponse:
+    """Write an uploaded audio file to uploads/extra_<hash>.<ext> (dedup by
+    content hash) and probe it."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="missing filename")
     ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
@@ -1471,6 +1471,122 @@ async def api_extra_audio(
         duration=info.duration,
         name=file.filename,
     )
+
+
+@app.post("/api/extra-audio", response_model=ExtraAudioResponse)
+async def api_extra_audio(
+    file: UploadFile = File(...),
+) -> ExtraAudioResponse:
+    """Upload an extra audio track for the mix. Video files rejected."""
+    return _store_extra_audio(file)
+
+
+@app.get("/api/presets")
+def api_presets() -> dict:
+    """Saved project presets (style, placement, canvas) by name."""
+    return {name: preset_project(name) for name in PRESETS}
+
+
+@app.post("/api/projects")
+async def api_create_project(
+    video: UploadFile = File(...),
+    tracks: list[UploadFile] = File(default=[]),
+    manifest: str = Form(default="{}"),
+) -> dict:
+    """Create a ready-to-edit project in one call: a video, extra audio
+    tracks (voice, effects, music...), subtitles transcribed from the chosen
+    track, and the style/canvas of a preset. The whole state lives on the
+    server; `url` opens it in the editor.
+
+    `manifest` (JSON): {name?, preset?, language?, model?, subtitles?,
+    source_volume?, tracks: [{role, volume}], segments?} with one `tracks`
+    entry per uploaded track, in order. `subtitles` names a track role,
+    "source" for the video's own audio, or null for none. `segments`
+    ([{start, end, text, words}]) are ready subtitles for that track: they
+    are used as they are instead of transcribing."""
+    try:
+        spec = ProjectManifest.model_validate_json(manifest)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"invalid manifest: {exc}")
+    if len(spec.tracks) not in (0, len(tracks)):
+        raise HTTPException(status_code=422, detail=f"manifest lists {len(spec.tracks)} tracks, {len(tracks)} uploaded")
+    if spec.preset is not None and spec.preset not in PRESETS:
+        raise HTTPException(status_code=422, detail=f"unknown preset {spec.preset!r} (known: {sorted(PRESETS)})")
+    roles = [t.role for t in spec.tracks] or ["extra"] * len(tracks)
+    if spec.subtitles not in (None, "source") and spec.subtitles not in roles:
+        raise HTTPException(status_code=422, detail=f"no track with role {spec.subtitles!r} for subtitles")
+
+    ext = _ext_from_filename(video.filename)
+    if ext not in _VIDEO_EXTS:
+        raise HTTPException(status_code=415, detail=f"unsupported video type: .{ext}")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = UPLOADS_DIR / f".incoming-project-{os.getpid()}-{id(video)}"
+    with tmp.open("wb") as out:
+        while chunk := video.file.read(1 << 20):
+            out.write(chunk)
+    base = _finalize_uploaded_media(
+        tmp_path=tmp, ext=ext, filename=spec.name or video.filename,
+        language=spec.language, model=spec.model, generate_subs=False, jid=None,
+    )
+    video_id = base.video_id
+
+    stored = [_store_extra_audio(f) for f in tracks]
+    volumes = [t.volume for t in spec.tracks] or [1.0] * len(tracks)
+    track_info = [
+        {"role": role, "id": s.extra_audio_id, "name": role if s.name.rsplit(".", 1)[0] == role else f"{role} – {s.name}", "duration": s.duration, "volume": vol}
+        for role, s, vol in zip(roles, stored, volumes)
+    ]
+
+    # Subtitles: whisper on the chosen track.
+    segments: list[Segment] = []
+    subtitle_track = "source"
+    detected = None
+    if spec.subtitles is not None:
+        if spec.subtitles == "source":
+            path = _find_media_file(video_id)
+        else:
+            chosen = next(t for t in track_info if t["role"] == spec.subtitles)
+            subtitle_track = chosen["id"]
+            path = _find_extra_audio(chosen["id"])
+        if spec.segments is not None:
+            segments, detected = spec.segments, spec.language
+        else:
+            segments, detected = await asyncio.to_thread(
+                transcribe_stream, path, language=spec.language, model_name=spec.model,
+            )
+
+    project = preset_project(spec.preset) if spec.preset else {"use_subs": True}
+    project.update({
+        "audio": {
+            "source_volume": spec.source_volume,
+            "extras": [{k: t[k] for k in ("id", "volume", "name", "duration")} for t in track_info],
+        },
+        "subtitle_track": subtitle_track,
+        "extra_segments": (
+            {subtitle_track: [s.model_dump() for s in segments]} if subtitle_track != "source" else {}
+        ),
+        "updated_at": time.time(),
+    })
+    patch: dict = {"project": project, "status": "done", "percent": 100}
+    if subtitle_track == "source" and spec.subtitles is not None:
+        patch["segments"] = [s.model_dump() for s in segments]
+        patch["language"] = detected
+    if spec.name:
+        patch["original_filename"] = spec.name
+    _update_meta(video_id, patch)
+    log.info(
+        "projects.created video_id=%s tracks=%d subtitles=%s segments=%d preset=%s",
+        video_id, len(track_info), subtitle_track, len(segments), spec.preset,
+    )
+    return {
+        "video_id": video_id,
+        "url": f"/?project={video_id}",
+        "tracks": track_info,
+        "subtitle_track": subtitle_track,
+        "language": detected,
+        "segments": len(segments),
+        "words": sum(len(s.words) for s in segments),
+    }
 
 
 _peaks_cache: dict[tuple[str, int], list[float]] = {}
