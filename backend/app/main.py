@@ -352,6 +352,60 @@ def _find_media_file(video_id: str) -> Path | None:
     return None
 
 
+def _preview_path(video_id: str) -> Path:
+    return UPLOADS_DIR / f"{video_id}_preview.mp4"
+
+
+_preview_building: set[str] = set()
+
+
+def _video_codec(path: Path) -> str | None:
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _ensure_preview(video_id: str, src: Path) -> None:
+    """Build an H.264 preview in the background for browser-hostile codecs
+    (e.g. iPhone HEVC screen recordings): browsers either can't decode them
+    or stall for seconds per seek. Playback serves the preview; export,
+    peaks, thumbnails and whisper keep reading the original."""
+    if _preview_path(video_id).exists() or video_id in _preview_building:
+        return
+    if _video_codec(src) != "hevc":
+        return
+    _preview_building.add(video_id)
+
+    def worker() -> None:
+        dst = _preview_path(video_id)
+        tmp = dst.with_name(dst.name + ".part")
+        cmd = [
+            "ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(src),
+            "-vf", r"scale=-2:min(1280\,ih)",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-g", "30",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", "-f", "mp4", str(tmp),
+        ]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
+            tmp.rename(dst)
+            log.info("preview.ready video_id=%s bytes=%d", video_id, dst.stat().st_size)
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            log.warning("preview.failed video_id=%s: %s", video_id, exc)
+        finally:
+            _preview_building.discard(video_id)
+
+    import threading
+    threading.Thread(target=worker, daemon=True, name=f"preview-{video_id}").start()
+
+
 _EXTRA_ID_RE = re.compile(r"^[a-f0-9]{16}$")
 
 
@@ -586,6 +640,8 @@ def _finalize_uploaded_media(
     else:
         final = _video_path(video_id, ext)
         tmp_path.rename(final)
+
+    _ensure_preview(video_id, final)
 
     cache_key = json.dumps({"model": model, "language": language}, sort_keys=True)
     meta_file = _meta_path(video_id)
@@ -1111,6 +1167,10 @@ def delete_transcript(video_id: str, drop_video: bool = False) -> dict:
     if drop_video and media is not None:
         media.unlink()
         removed.append("video")
+    preview = _preview_path(video_id)
+    if drop_video and preview.exists():
+        preview.unlink()
+        removed.append("preview")
     if out.exists():
         out.unlink()
         removed.append("output")
@@ -1259,6 +1319,9 @@ def cancel_transcribe(video_id: str) -> dict:
 @app.get("/api/video/{video_id}")
 def api_video(video_id: str) -> FileResponse:
     _validate_video_id(video_id)
+    preview = _preview_path(video_id)
+    if preview.exists():
+        return FileResponse(preview, media_type="video/mp4")
     path = _find_media_file(video_id)
     if path is None:
         raise HTTPException(status_code=404, detail="video not found")
