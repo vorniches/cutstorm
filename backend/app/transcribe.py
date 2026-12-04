@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -214,6 +216,47 @@ def _interpolate_word_timings(
     return out
 
 
+# Numbers written in digits are read out as words, but the wav2vec2 alignment
+# dictionary has letters only: a token like "4,195,835" gets a few frames and
+# the seconds it is actually spoken for are left to nobody, so the number and
+# the words after it flash by in a fraction of a second. Before alignment each
+# number is spelled out the way it is said; after alignment the spoken words
+# are folded back into the written token, which keeps the full span.
+_NUMBER = re.compile(r"(\d+)(st|nd|rd|th)\b|\d{1,3}(?:,\d{3})+(?!\d)|\d+\.\d+|\d+", re.IGNORECASE)
+_NO_SPACES = {"ja", "zh"}
+
+
+def _say_number(match: re.Match, lang: str) -> str:
+    from num2words import num2words
+    text = match.group(0)
+    if match.group(2):
+        return num2words(int(match.group(1)), lang=lang, to="ordinal")
+    if "." in text:
+        frac = text.split(".", 1)[1]
+        trailing = len(frac) - len(frac.rstrip("0"))
+        said = num2words(Decimal(text), lang=lang)
+        return " ".join([said] + [num2words(0, lang=lang)] * trailing)
+    value = int(text.replace(",", ""))
+    if "," not in text and len(text) == 4 and 1100 <= value <= 2099:
+        try:
+            return num2words(value, lang=lang, to="year")
+        except Exception:  # noqa: BLE001 - not every language has a year form
+            pass
+    return num2words(value, lang=lang)
+
+
+def _spoken_forms(token: str, lang: Optional[str]) -> list[str]:
+    """The words a written token is aligned as: itself, or a number spelled out."""
+    if not any(c.isdigit() for c in token) or not lang or lang in _NO_SPACES:
+        return [token]
+    try:
+        said = _NUMBER.sub(lambda m: f" {_say_number(m, lang)} ", token)
+    except Exception:  # noqa: BLE001 - unsupported language or odd number: align as written
+        return [token]
+    words = [w for w in re.split(r"[\s,]+", said) if any(c.isalpha() for c in w)]
+    return words or [token]
+
+
 def _synthesize_words(text: str, start: float, end: float) -> list[Word]:
     toks = text.strip().split()
     if not toks:
@@ -274,7 +317,35 @@ def _align_one(
     meta,
     device: str,
 ) -> list[Word]:
-    """Run wav2vec2 alignment on a single whisper segment. Returns words[]."""
+    """Run wav2vec2 alignment on a single whisper segment. Returns words[].
+
+    Numbers are aligned as the words they are read as and come back as the
+    written token spanning all of them (see `_spoken_forms`).
+    """
+    written = str(raw_seg.get("text", "")).split()
+    spoken = [_spoken_forms(tok, (meta or {}).get("language")) for tok in written]
+    if any(forms != [tok] for tok, forms in zip(written, spoken)):
+        said = {**raw_seg, "text": " ".join(w for forms in spoken for w in forms)}
+        words = _align_words(said, audio, align_model, meta, device)
+        if len(words) == sum(len(forms) for forms in spoken):
+            out: list[Word] = []
+            i = 0
+            for tok, forms in zip(written, spoken):
+                part = words[i:i + len(forms)]
+                i += len(forms)
+                out.append(Word(start=part[0].start, end=part[-1].end, text=tok))
+            return out
+        log.warning("align.numbers_fallback t=%.2f-%.2f words=%d", raw_seg["start"], raw_seg["end"], len(words))
+    return _align_words(raw_seg, audio, align_model, meta, device)
+
+
+def _align_words(
+    raw_seg: dict,
+    audio,
+    align_model,
+    meta,
+    device: str,
+) -> list[Word]:
     import whisperx
     try:
         aligned = whisperx.align(

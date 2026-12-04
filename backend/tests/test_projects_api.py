@@ -139,3 +139,35 @@ def test_align_one_keeps_words_of_every_sentence(monkeypatch) -> None:
     words = tr._align_one({"start": 0.0, "end": 2.1, "text": "Moxie publishes. Cellebrite patches."}, None, None, {}, "cpu")
     assert [w.text for w in words] == ["Moxie", "publishes.", "Cellebrite", "patches."]
     assert words[2].start == 1.2
+
+
+def test_spoken_forms_spell_numbers_out() -> None:
+    from app import transcribe as tr
+
+    assert tr._spoken_forms("dividing", "en") == ["dividing"]
+    assert tr._spoken_forms("4,195,835", "en") == [
+        "four", "million", "one", "hundred", "and", "ninety-five", "thousand", "eight", "hundred", "and", "thirty-five"]
+    assert tr._spoken_forms("1.33382.", "en") == ["one", "point", "three", "three", "three", "eight", "two"]
+    assert tr._spoken_forms("1994,", "en") == ["nineteen", "ninety-four"]
+    assert tr._spoken_forms("24th", "en") == ["twenty-fourth"]
+    assert tr._spoken_forms("4,195,835", "ja") == ["4,195,835"]
+    assert tr._spoken_forms("4,195,835", "xx") == ["4,195,835"]
+
+
+def test_align_one_gives_numbers_their_spoken_span(monkeypatch) -> None:
+    """A number is aligned as its words and comes back as one token spanning them."""
+    import sys, types
+    from app import transcribe as tr
+
+    seen = []
+
+    def align(segs, *a, **k):
+        seen.append(segs[0]["text"])
+        words = segs[0]["text"].split(" ")
+        return {"segments": [{"start": 0.0, "end": len(words), "text": segs[0]["text"],
+                              "words": [{"word": w, "start": i, "end": i + 1.0} for i, w in enumerate(words)]}]}
+
+    monkeypatch.setitem(sys.modules, "whisperx", types.SimpleNamespace(align=align))
+    words = tr._align_one({"start": 0.0, "end": 9.0, "text": "is 27,000 years."}, None, None, {"language": "en"}, "cpu")
+    assert seen == ["is twenty-seven thousand years."]
+    assert [(w.text, w.start, w.end) for w in words] == [("is", 0, 1), ("27,000", 1, 3), ("years.", 3, 4)]
