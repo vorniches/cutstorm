@@ -32,6 +32,7 @@ export function VideoPreview() {
   const duration = useStore((s) => s.duration);
   const videoRef = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const trimDragRef = useRef(false);
   const [scale, setScale] = useState(1);
 
   // Loop driver = first extra. Its duration sets the master timeline.
@@ -106,6 +107,13 @@ export function VideoPreview() {
     if (!v) return;
     if (loopActive) return; // loop branch in the next effect owns the clock.
     const onTime = () => {
+      // While a trim handle is being dragged, snapping currentTime after the
+      // moving bound turns playback into a seek storm that chokes the decoder
+      // on large files. Leave the video alone; one snap happens on release.
+      if (trimDragRef.current) {
+        setCurrentTime(v.currentTime);
+        return;
+      }
       if (trimRange.in_sec > 0 && v.currentTime < trimRange.in_sec - 0.05) {
         v.currentTime = trimRange.in_sec;
       }
@@ -115,6 +123,11 @@ export function VideoPreview() {
       }
       setCurrentTime(v.currentTime);
       syncExtraToVideo(v, trimRange.in_sec);
+    };
+    const onTrimDrag = (e: Event) => {
+      const dragging = !!(e as CustomEvent).detail;
+      trimDragRef.current = dragging;
+      if (!dragging) onTime();
     };
     const onPlay = () => {
       if (trimRange.in_sec > 0 && v.currentTime < trimRange.in_sec) {
@@ -130,13 +143,19 @@ export function VideoPreview() {
     v.addEventListener("play", onPlay);
     v.addEventListener("pause", onPause);
     window.addEventListener("cutstorm:extra-ready", onExtraReady);
-    onTime();
+    window.addEventListener("cutstorm:trim-drag", onTrimDrag);
+    // Deps change on every pointer-move while a trim handle drags; snapping
+    // currentTime at mousemove rate floods the decoder with seeks on large
+    // files. Defer the snap so a drag issues at most a few seeks per second.
+    const snapTimer = window.setTimeout(onTime, 150);
     return () => {
+      window.clearTimeout(snapTimer);
       v.removeEventListener("timeupdate", onTime);
       v.removeEventListener("seeked", onTime);
       v.removeEventListener("play", onPlay);
       v.removeEventListener("pause", onPause);
       window.removeEventListener("cutstorm:extra-ready", onExtraReady);
+      window.removeEventListener("cutstorm:trim-drag", onTrimDrag);
     };
   }, [setCurrentTime, videoUrl, trimRange.in_sec, trimRange.out_sec, loopActive]);
 

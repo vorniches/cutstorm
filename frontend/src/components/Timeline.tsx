@@ -154,6 +154,7 @@ function TrimBar({
     dragRef.current = null;
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
+    window.dispatchEvent(new CustomEvent("cutstorm:trim-drag", { detail: false }));
   }, [onPointerMove]);
 
   function startDrag(which: "in" | "out") {
@@ -168,6 +169,7 @@ function TrimBar({
       };
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onPointerUp);
+      window.dispatchEvent(new CustomEvent("cutstorm:trim-drag", { detail: true }));
     };
   }
 
