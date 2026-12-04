@@ -211,6 +211,7 @@ export async function exportVideo(args: {
       subtitle_track: args.subtitleTrack ?? "source",
     }),
   });
+  if (res.status === 409) throw new ExportCancelledError();
   if (!res.ok) throw new Error(`export failed: ${res.status} ${await res.text()}`);
   return res.json();
 }
@@ -254,6 +255,20 @@ export async function transcribeExtra(
     throw new Error(`transcribe-extra failed: ${res.status} ${await res.text()}`);
   }
   return res.json();
+}
+
+/** Thrown by `exportVideo` when the export was cancelled from the editor. */
+export class ExportCancelledError extends Error {
+  constructor() {
+    super("export cancelled");
+    this.name = "ExportCancelledError";
+  }
+}
+
+/** Stop the running export of a project; its `exportVideo` call then rejects with ExportCancelledError. */
+export async function cancelExport(videoId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/export/${encodeURIComponent(videoId)}/cancel`, { method: "POST" });
+  if (!res.ok) throw new Error(`cancel export failed: ${res.status} ${await res.text()}`);
 }
 
 export function downloadUrl(videoId: string, format: ExportFormat = "mp4"): string {

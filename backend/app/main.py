@@ -32,7 +32,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import ass_builder, burn, canvas as canvas_mod, peaks as peaks_mod, renderer, silence, simple_export, thumbnails as thumbs_mod, ws
+from . import ass_builder, burn, canvas as canvas_mod, export_jobs, peaks as peaks_mod, renderer, silence, simple_export, thumbnails as thumbs_mod, ws
 from .models import (
     ExportRequest,
     ExportResponse,
@@ -1691,6 +1691,14 @@ async def api_peaks(
     return JSONResponse({"peaks": values})
 
 
+@app.post("/api/export/{video_id}/cancel")
+def cancel_export(video_id: str) -> dict:
+    """Stop the running export of this project: its ffmpeg is killed and the
+    frame loop ends; the export call answers 409 and leaves no output file."""
+    _validate_video_id(video_id)
+    return {"ok": True, "cancelled": export_jobs.cancel(video_id)}
+
+
 @app.post("/api/export", response_model=ExportResponse)
 async def api_export(
     req: ExportRequest,
@@ -1906,7 +1914,7 @@ async def api_export(
                 log.info("export.path stream_copy")
                 try:
                     simple_export.run_stream_copy(
-                        source=media, out=out, on_progress=on_progress,
+                        source=media, out=out, on_progress=on_progress, job=job,
                     )
                     return
                 except RuntimeError as exc:
@@ -1929,6 +1937,7 @@ async def api_export(
                 watermark_path=watermark_path,
                 source_has_audio=info.has_audio,
                 loop_total_duration=loop_total_duration,
+                job=job,
             )
             return
         log.info(
@@ -1957,13 +1966,22 @@ async def api_export(
             watermark=wm_active,
             source_has_audio=info.has_audio,
             loop_total_duration=loop_total_duration,
+            job=job,
         )
 
+    job = export_jobs.begin(req.video_id)
     try:
         await asyncio.to_thread(do_render)
     except Exception as exc:
+        # A killed ffmpeg can surface as a plain failure before the flag is checked.
+        if isinstance(exc, export_jobs.ExportCancelled) or job.cancelled:
+            log.info("export.cancelled video_id=%s", req.video_id)
+            out.unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="export cancelled")
         log.exception("export.failed video_id=%s err=%s", req.video_id, exc)
         raise HTTPException(status_code=500, detail=f"export failed: {exc}")
+    finally:
+        export_jobs.end(job)
 
     out_size = out.stat().st_size if out.exists() else 0
     elapsed = time.perf_counter() - t0

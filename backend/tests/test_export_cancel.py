@@ -1,0 +1,67 @@
+"""Cancelling an export: POST /api/export/{id}/cancel stops the running render,
+the export call answers 409 and leaves no output file."""
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from app import export_jobs
+from app.main import _output_path
+
+from tests.test_export_dispatch import VIDEO_ID, _clear_seed, _seed_video, client  # noqa: F401
+
+
+def _body() -> dict:
+    return {
+        "video_id": VIDEO_ID,
+        "segments": [],
+        "style": {"mode": "phrase"},
+        "position": {"x_pct": 10.0, "y_pct": 80.0},
+        "size": {"w_pct": 80.0, "h_pct": 15.0},
+        "canvas": {"mode": "preset", "preset": "source", "crop_anchor": "center",
+                   "custom": {"x_pct": 0, "y_pct": 0, "w_pct": 100, "h_pct": 100}},
+        "watermark": False,
+    }
+
+
+def test_cancel_kills_the_running_render(client, monkeypatch):  # noqa: F811
+    started = threading.Event()
+
+    def slow_render(*, out, job, **_):
+        # Stand-in for ffmpeg: a process that would run for a minute.
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_bytes(b"partial")
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        job.track(proc)
+        started.set()
+        proc.wait()
+        job.raise_if_cancelled()
+
+    monkeypatch.setattr("app.simple_export.run_stream_copy", slow_render)
+    _clear_seed(VIDEO_ID)
+    _seed_video(VIDEO_ID, 1280, 720)
+    try:
+        result: dict = {}
+        worker = threading.Thread(target=lambda: result.update(r=client.post("/api/export", json=_body())))
+        worker.start()
+        assert started.wait(10)
+        r = client.post(f"/api/export/{VIDEO_ID}/cancel")
+        assert r.json() == {"ok": True, "cancelled": True}
+        worker.join(10)
+        assert not worker.is_alive()
+        assert result["r"].status_code == 409
+        assert not _output_path(VIDEO_ID).exists()
+        # Nothing is running any more.
+        assert client.post(f"/api/export/{VIDEO_ID}/cancel").json()["cancelled"] is False
+    finally:
+        _clear_seed(VIDEO_ID)
+
+
+def test_a_process_tracked_after_cancel_is_killed_at_once():
+    job = export_jobs.ExportJob(VIDEO_ID)
+    job.cancel()
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    job.track(proc)
+    assert proc.wait(5) != 0

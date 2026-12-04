@@ -19,6 +19,7 @@ from typing import Callable, Iterable, Optional
 from playwright.async_api import async_playwright
 
 from .canvas import hex_to_ffmpeg_color
+from .export_jobs import ExportJob
 from .models import Canvas, Position, Segment, Size, Style
 from .overlay_timing import compute_overlay_change_times
 
@@ -425,8 +426,12 @@ def render_export(
     watermark: bool = False,
     source_has_audio: bool = True,
     loop_total_duration: float | None = None,
+    job: ExportJob | None = None,
 ) -> None:
     """Synchronous entry. Runs Playwright frame capture + ffmpeg pipe.
+
+    `job` (optional) lets the export be cancelled: ffmpeg is tracked by it and
+    the frame loop stops with `ExportCancelled` once it is cancelled.
 
     Intended to be called via asyncio.to_thread from async FastAPI handler.
     """
@@ -471,6 +476,8 @@ def render_export(
         stderr=stderr_file,
     )
     assert proc.stdin is not None
+    if job is not None:
+        job.track(proc)
 
     frames_written = {"n": 0}
     pipe_closed = {"v": False}
@@ -484,6 +491,8 @@ def render_export(
         # `_capture_frames` reads the flag (via `pipe_closed`) and stops the
         # Chromium loop early so we don't spend extra seconds rendering PNGs
         # that go nowhere.
+        if job is not None:
+            job.raise_if_cancelled()
         if pipe_closed["v"]:
             return
         try:
@@ -518,6 +527,8 @@ def render_export(
         )
         proc.wait()
         log.info("renderer.ffmpeg exit=%d", proc.returncode)
+        if job is not None:
+            job.raise_if_cancelled()
     except Exception:
         try:
             proc.kill()

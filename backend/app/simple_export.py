@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
+from .export_jobs import ExportJob
+
 log = logging.getLogger(__name__)
 
 ProgressCb = Callable[[int], None]
@@ -26,6 +28,7 @@ def run_stream_copy(
     source: Path,
     out: Path,
     on_progress: Optional[ProgressCb] = None,
+    job: ExportJob | None = None,
 ) -> None:
     """Case A: canvas=source, no trim, no overlay, not audio-only."""
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -36,7 +39,7 @@ def run_stream_copy(
         str(out),
     ]
     log.info("simple_export.stream_copy cmd=%s", " ".join(cmd))
-    _run(cmd)
+    _run(cmd, job)
     if on_progress is not None:
         on_progress(100)
 
@@ -57,6 +60,7 @@ def run_filter_only(
     source_has_audio: bool = True,
     loop_total_duration: float | None = None,
     fps: int = 30,
+    job: ExportJob | None = None,
 ) -> None:
     """Case B: canvas transform and/or trim, but no subtitle overlay.
 
@@ -192,16 +196,20 @@ def run_filter_only(
     # chain are not. Without -shortest the encoder would never reach EOF.
     cmd += ["-shortest", str(out)]
     log.info("simple_export.filter_only cmd=%s", " ".join(cmd))
-    _run(cmd)
+    _run(cmd, job)
     if on_progress is not None:
         on_progress(100)
 
 
-def _run(cmd: list[str]) -> None:
+def _run(cmd: list[str], job: ExportJob | None = None) -> None:
     stderr_file = tempfile.TemporaryFile(mode="w+b")
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+        if job is not None:
+            job.track(proc)
         rc = proc.wait()
+        if job is not None:
+            job.raise_if_cancelled()
         stderr_file.seek(0)
         err = stderr_file.read().decode("utf-8", errors="replace")[-3000:]
     finally:

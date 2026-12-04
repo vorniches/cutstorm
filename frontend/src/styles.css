@@ -530,6 +530,27 @@ label {
   cursor: pointer;
 }
 
+/* While exporting the export button cancels: it reads "Exporting…" and turns into "Cancel" under the pointer. */
+.export-cancel {
+  display: inline-grid;
+}
+.export-cancel > span {
+  grid-area: 1 / 1;
+}
+.export-cancel .export-cancel-action {
+  visibility: hidden;
+}
+.export-cancel:hover:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.export-cancel:hover:not(:disabled) .export-cancel-busy {
+  visibility: hidden;
+}
+.export-cancel:hover:not(:disabled) .export-cancel-action {
+  visibility: visible;
+}
+
 .export-format:disabled,
 .export-gif-quality:disabled {
   opacity: 0.5;
