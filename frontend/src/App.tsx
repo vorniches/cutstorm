@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getTranscript } from "./api";
+import { getTranscript, videoUrl } from "./api";
 import { AudioPreview } from "./components/AudioPreview";
 import { ProgressBar } from "./components/ProgressBar";
 import { RenderPage } from "./components/RenderPage";
@@ -34,6 +34,31 @@ export function App() {
   // cross-tab drift, or a user who closed the tab mid-transcribe all resolve
   // the same way: whatever the backend says.
   useEffect(() => {
+    // `/?project=<video_id>` opens a server-side project (created through
+    // POST /api/projects or earlier in the editor) with its full state.
+    const projectId = new URLSearchParams(window.location.search).get("project");
+    if (projectId) {
+      (async () => {
+        try {
+          const data = await getTranscript(projectId);
+          useStore.getState().loadProject({
+            video_id: data.video_id,
+            duration: data.duration,
+            width: data.width,
+            height: data.height,
+            segments: data.segments,
+            url: videoUrl(data.video_id),
+            is_audio_only: data.is_audio_only,
+            project: data.project ?? null,
+          });
+          useStore.getState().setSubsStreaming(false);
+          useStore.getState().setProgress(data.segments.length || data.project ? "done" : "idle", 100);
+        } catch {
+          useStore.getState().setError(`Project ${projectId} not found.`);
+        }
+      })();
+      return;
+    }
     const s = useStore.getState();
     if (!s.videoId) return;
     const { videoId } = s;
@@ -116,7 +141,7 @@ export function App() {
     let alreadyWarned = false;
     const id = setInterval(() => {
       const s = useStore.getState();
-      const streaming = s.subsStreaming || s.extraSubsStreaming;
+      const streaming = s.subsStreaming || s.extraSubsStreamingId !== null;
       if (!streaming) {
         alreadyWarned = false;
         return;

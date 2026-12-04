@@ -38,3 +38,7 @@ project_contents.txt
 
 # Playwright / smoke test outputs — regenerated on every run.
 frontend/e2e/output/
+
+# Curated fonts fetched by scripts/run-native.sh for a native run.
+data/fonts/
+data/cutstorm-native.log

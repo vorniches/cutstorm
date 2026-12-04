@@ -1,6 +1,6 @@
 [project]
 name = "cutstorm"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local video subtitle burn-in"
 requires-python = ">=3.11"
 dependencies = [
@@ -9,6 +9,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "faster-whisper>=1.0.0",
     "whisperx>=3.1.1",
+    "num2words>=0.5.13",
     "pydantic>=2.6",
     "websockets>=12.0",
     "playwright>=1.50",

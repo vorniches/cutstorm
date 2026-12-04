@@ -530,6 +530,27 @@ label {
   cursor: pointer;
 }
 
+/* While exporting the export button cancels: it reads "Exporting…" and turns into "Cancel" under the pointer. */
+.export-cancel {
+  display: inline-grid;
+}
+.export-cancel > span {
+  grid-area: 1 / 1;
+}
+.export-cancel .export-cancel-action {
+  visibility: hidden;
+}
+.export-cancel:hover:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.export-cancel:hover:not(:disabled) .export-cancel-busy {
+  visibility: hidden;
+}
+.export-cancel:hover:not(:disabled) .export-cancel-action {
+  visibility: visible;
+}
+
 .export-format:disabled,
 .export-gif-quality:disabled {
   opacity: 0.5;
@@ -1197,7 +1218,7 @@ label {
   display: grid;
   grid-template-columns: 68px 1fr auto;
   gap: 8px;
-  align-items: center;
+  align-items: start;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid transparent;
@@ -1247,6 +1268,12 @@ label {
   background: transparent;
   padding: 4px 6px;
   font-size: 13px;
+  font-family: inherit;
+  line-height: 1.4;
+  resize: none;
+  overflow: hidden;
+  width: 100%;
+  white-space: pre-wrap;
   color: var(--fg);
   border-radius: 4px;
   transition: background 120ms ease;

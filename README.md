@@ -29,6 +29,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Paste a URL (YouTube, X/Twitter, Vimeo, TikTok and anything else yt-dlp supports)
     - [x] Re-upload same file, skip re-processing (content-hash cache)
     - [x] Re-import same URL, skip re-download
+    - [x] HEVC videos (iPhone recordings) play and seek smoothly through an automatic H.264 preview
     - [ ] Batch URL import
     - [ ] Cookies for age-gated / private content
 - [x] **Transcribe locally**
@@ -37,6 +38,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Pick language or auto-detect (99+ languages)
     - [x] Segments stream live into the UI as Whisper emits them
     - [x] Survives a page reload mid-transcribe
+    - [x] Numbers written in digits are timed by how they are spoken, so "4,195,835" stays on screen as long as it is read
     - [x] CPU by default, CUDA supported
     - [ ] Speaker diarization
 - [x] **Edit the transcript**
@@ -56,11 +58,13 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Custom crop with anchor points
     - [x] Trim in / out with timeline handles
     - [x] Auto-remove silences (threshold + padding)
-    - [x] Mix an extra audio track (voiceover / music) with per-track volume
+    - [x] Mix any number of extra audio tracks (voiceover, music, effects), each with its own volume and its own subtitles
+    - [x] Loop the trimmed clip for the length of an audio track (Coub-style)
 - [x] **Export**
     - [x] MP4 with burned-in subtitles via ffmpeg
     - [x] GIF export with Low / Medium / High quality presets
     - [x] Live progress over WebSocket
+    - [x] Cancel a running export
     - [ ] SRT / VTT sidecar download
     - [ ] WebM / ProRes targets
 - [x] **Runs anywhere**
@@ -68,6 +72,10 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Linux, macOS, Windows — anywhere Docker runs
     - [x] No account, no cloud, no telemetry
     - [x] Data volume-mounted, survives container rebuilds
+    - [x] Also runs without Docker (`scripts/run-native.sh`)
+- [x] **Script it**
+    - [x] Create a ready-to-edit project in one API call: video, audio tracks, preset, subtitles
+    - [x] Presets for style, placement and canvas (`shorts`: 9:16 karaoke)
 
 Not in scope: AI clip picking, multi-user collaboration, AI avatars or dubbing, multi-track timeline editing. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
 
@@ -87,6 +95,42 @@ If you don't want to use git, [download the latest release as a ZIP](https://git
 
 The first build takes 10-20 minutes — it installs ffmpeg, fonts, Playwright Chromium, the Python stack and the frontend. After that, starts take under a minute. Whisper models download on first use and get cached in `./data/models/`.
 
+### Without Docker
+
+You need Python 3.11, Node 20 and ffmpeg on `PATH`. Set up once from the repository root:
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/pip install -e backend
+.venv/bin/playwright install chromium
+scripts/run-native.sh
+```
+
+The script keeps the same layout as the container: data in `./data/`, the curated fonts fetched once into `./data/fonts/`, the frontend built into `frontend/dist/` on the first run. It listens on <http://localhost:8000> (`PORT` changes it).
+
+## Projects API
+
+Another program can hand Cut/Storm a finished cut and get a project back that is ready for subtitle review and export. `POST /api/projects` takes a multipart form:
+
+- `video`: the video file;
+- `tracks`: zero or more extra audio files (voice, effects, music);
+- `manifest`: JSON describing them.
+
+```json
+{
+  "name": "my-short",
+  "preset": "shorts",
+  "language": "en",
+  "subtitles": "voice",
+  "source_volume": 0,
+  "tracks": [{"role": "voice", "volume": 1}, {"role": "music", "volume": 0.6}]
+}
+```
+
+`tracks` has one entry per uploaded track, in order. `subtitles` names the track the subtitles come from (`"source"` for the video's own audio, `null` for none); they are transcribed from it, or taken as they are from an optional `segments` list (`[{start, end, text, words: [{start, end, text}]}]`). The answer carries `video_id` and `url`; `/?project=<video_id>` opens the project in the editor.
+
+`GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold, no watermark.
+
 ## Configuration
 
 Environment variables (see `docker-compose.yml`):
@@ -104,7 +148,7 @@ Data layout:
 
 ```
 ./data/
-├── uploads/    # source videos + per-video meta.json
+├── uploads/    # source videos, H.264 previews of HEVC sources, per-video meta.json
 ├── outputs/    # rendered MP4s + .ass files
 └── models/     # cached Whisper + wav2vec2 weights
 ```
@@ -151,6 +195,8 @@ Issues and PRs welcome. Open an issue first for non-trivial changes.
 Backend tests:
 ```bash
 docker exec -w /app cutstorm-app-1 pytest tests/ -v
+# or, without Docker:
+cd backend && ../.venv/bin/python -m pytest tests/
 ```
 
 Frontend E2E (requires the app running on localhost:8000):

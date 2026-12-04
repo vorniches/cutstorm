@@ -11,6 +11,37 @@ let segTimer: ReturnType<typeof setTimeout> | null = null;
 let projTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSegSerialized: string | null = null;
 let lastProjSerialized: string | null = null;
+// A save that fails (server restarting, network) is retried with the latest state until it lands,
+// so an edit is never lost silently.
+const RETRY_MS = 3000;
+
+async function saveSegments(id: string): Promise<void> {
+  const segs = useStore.getState().segmentsSource;
+  const ser = JSON.stringify(segs);
+  if (ser === lastSegSerialized) return;
+  try {
+    await updateTranscript(id, segs);
+    lastSegSerialized = ser;
+  } catch (err) {
+    console.warn("autosave.segments failed, retrying:", err);
+    if (segTimer) clearTimeout(segTimer);
+    segTimer = setTimeout(() => { if (useStore.getState().videoId === id) void saveSegments(id); }, RETRY_MS);
+  }
+}
+
+async function saveProject(id: string): Promise<void> {
+  const snap = projectSnapshot(useStore.getState());
+  const ser = JSON.stringify(snap);
+  if (ser === lastProjSerialized) return;
+  try {
+    await saveProjectState(id, { ...snap, updated_at: Date.now() / 1000 });
+    lastProjSerialized = ser;
+  } catch (err) {
+    console.warn("autosave.project failed, retrying:", err);
+    if (projTimer) clearTimeout(projTimer);
+    projTimer = setTimeout(() => { if (useStore.getState().videoId === id) void saveProject(id); }, RETRY_MS);
+  }
+}
 
 function projectSnapshot(s: ReturnType<typeof useStore.getState>) {
   return {
@@ -21,13 +52,18 @@ function projectSnapshot(s: ReturnType<typeof useStore.getState>) {
     trim_range: s.trimRange,
     audio: {
       source_volume: s.audio.sourceVolume,
-      extra_audio_id: s.audio.extraAudioId,
-      extra_volume: s.audio.extraVolume,
+      extras: s.audio.extras.map((e) => ({
+        id: e.id,
+        volume: e.volume,
+        name: e.name,
+        duration: e.duration,
+      })),
     },
     use_subs: s.useSubs,
     display_mode: s.style.mode,
     extra_segments: s.segmentsExtra,
     subtitle_track: s.subtitleTrack,
+    watermark: s.watermark,
   };
 }
 
@@ -44,14 +80,7 @@ export function setupAutosave() {
       const ser = JSON.stringify(state.segmentsSource);
       if (ser !== lastSegSerialized) {
         if (segTimer) clearTimeout(segTimer);
-        segTimer = setTimeout(async () => {
-          try {
-            await updateTranscript(id, state.segmentsSource);
-            lastSegSerialized = ser;
-          } catch (err) {
-            console.warn("autosave.segments failed:", err);
-          }
-        }, 1200);
+        segTimer = setTimeout(() => void saveSegments(id), 1200);
       }
     }
 
@@ -66,6 +95,7 @@ export function setupAutosave() {
       state.useSubs !== prev.useSubs ||
       state.segmentsExtra !== prev.segmentsExtra ||
       state.subtitleTrack !== prev.subtitleTrack ||
+      state.watermark !== prev.watermark ||
       state.videoId !== prev.videoId;
     if (!projectChanged) return;
 
@@ -74,13 +104,6 @@ export function setupAutosave() {
     if (ser === lastProjSerialized) return;
 
     if (projTimer) clearTimeout(projTimer);
-    projTimer = setTimeout(async () => {
-      try {
-        await saveProjectState(id, { ...snap, updated_at: Date.now() / 1000 });
-        lastProjSerialized = ser;
-      } catch (err) {
-        console.warn("autosave.project failed:", err);
-      }
-    }, 500);
+    projTimer = setTimeout(() => void saveProject(id), 500);
   });
 }

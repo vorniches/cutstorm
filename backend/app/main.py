@@ -32,12 +32,13 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import ass_builder, burn, canvas as canvas_mod, peaks as peaks_mod, renderer, silence, simple_export, thumbnails as thumbs_mod, ws
+from . import ass_builder, burn, canvas as canvas_mod, export_jobs, peaks as peaks_mod, renderer, silence, simple_export, thumbnails as thumbs_mod, ws
 from .models import (
     ExportRequest,
     ExportResponse,
     ExtraAudioResponse,
     FetchUrlRequest,
+    ProjectManifest,
     Segment,
     TranscribeResponse,
     TranscriptSummary,
@@ -45,6 +46,7 @@ from .models import (
     Word,
 )
 from .transcribe import _get_fw_model, probe, transcribe, transcribe_stream
+from .presets import PRESETS, preset_project
 
 UPLOADS_DIR = Path(os.environ.get("UPLOADS_DIR", "/data/uploads"))
 OUTPUTS_DIR = Path(os.environ.get("OUTPUTS_DIR", "/data/outputs"))
@@ -91,7 +93,7 @@ def _sweep_stale_meta() -> dict:
             if entry is not None and not entry[0].done():
                 continue
             data["status"] = "stale"
-            f.write_text(json.dumps(data))
+            _atomic_write_text(f, json.dumps(data))
             log.info("meta.sweep stale video_id=%s", vid)
             n += 1
     except Exception as exc:  # pragma: no cover
@@ -350,6 +352,60 @@ def _find_media_file(video_id: str) -> Path | None:
     return None
 
 
+def _preview_path(video_id: str) -> Path:
+    return UPLOADS_DIR / f"{video_id}_preview.mp4"
+
+
+_preview_building: set[str] = set()
+
+
+def _video_codec(path: Path) -> str | None:
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _ensure_preview(video_id: str, src: Path) -> None:
+    """Build an H.264 preview in the background for browser-hostile codecs
+    (e.g. iPhone HEVC screen recordings): browsers either can't decode them
+    or stall for seconds per seek. Playback serves the preview; export,
+    peaks, thumbnails and whisper keep reading the original."""
+    if _preview_path(video_id).exists() or video_id in _preview_building:
+        return
+    if _video_codec(src) != "hevc":
+        return
+    _preview_building.add(video_id)
+
+    def worker() -> None:
+        dst = _preview_path(video_id)
+        tmp = dst.with_name(dst.name + ".part")
+        cmd = [
+            "ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(src),
+            "-vf", r"scale=-2:min(1280\,ih)",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-g", "30",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", "-f", "mp4", str(tmp),
+        ]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
+            tmp.rename(dst)
+            log.info("preview.ready video_id=%s bytes=%d", video_id, dst.stat().st_size)
+        except Exception as exc:
+            tmp.unlink(missing_ok=True)
+            log.warning("preview.failed video_id=%s: %s", video_id, exc)
+        finally:
+            _preview_building.discard(video_id)
+
+    import threading
+    threading.Thread(target=worker, daemon=True, name=f"preview-{video_id}").start()
+
+
 _EXTRA_ID_RE = re.compile(r"^[a-f0-9]{16}$")
 
 
@@ -423,6 +479,21 @@ def _cancel_transcribes(except_video_id: str | None = None) -> None:
             task.cancel()
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write the file atomically: write to a sibling tmp, then rename. POSIX
+    rename within the same directory is atomic, so concurrent readers always
+    see either the old or the new file — never the half-written-then-half-
+    overwritten frankenstein that produced the JSONDecodeError "Extra data"
+    bug observed when autosave races with the upload finaliser."""
+    tmp = path.with_suffix(path.suffix + f".tmp-{os.getpid()}-{int(time.time() * 1000)}")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _update_meta(video_id: str, patch: dict) -> None:
     """Atomically merge `patch` into meta.json. Tolerant to missing file —
     callers that want initial meta already wrote it once."""
@@ -432,7 +503,7 @@ def _update_meta(video_id: str, patch: dict) -> None:
     except Exception:
         data = {}
     data.update(patch)
-    path.write_text(json.dumps(data))
+    _atomic_write_text(path, json.dumps(data))
 
 
 async def _run_transcribe_stream(
@@ -530,7 +601,7 @@ async def _run_transcribe_stream(
     on_disk["status"] = "done"
     on_disk["percent"] = 100
     on_disk["job_id"] = jid
-    _meta_path(video_id).write_text(json.dumps(on_disk))
+    _atomic_write_text(_meta_path(video_id), json.dumps(on_disk))
 
     ws.push(jid, {
         "phase": "transcribe_done",
@@ -569,6 +640,8 @@ def _finalize_uploaded_media(
     else:
         final = _video_path(video_id, ext)
         tmp_path.rename(final)
+
+    _ensure_preview(video_id, final)
 
     cache_key = json.dumps({"model": model, "language": language}, sort_keys=True)
     meta_file = _meta_path(video_id)
@@ -620,7 +693,7 @@ def _finalize_uploaded_media(
     initial_meta["status"] = "done" if not generate_subs else "pending"
     initial_meta["percent"] = 100 if not generate_subs else 0
     initial_meta["job_id"] = jid
-    meta_file.write_text(json.dumps(initial_meta))
+    _atomic_write_text(meta_file, json.dumps(initial_meta))
 
     if generate_subs:
         loop = asyncio.get_running_loop()
@@ -1023,7 +1096,7 @@ def update_transcript(video_id: str, req: UpdateSegmentsRequest) -> dict:
         data["project"] = existing
         changed.append("project")
 
-    meta.write_text(json.dumps(data))
+    _atomic_write_text(meta, json.dumps(data))
     log.info("transcripts.updated video_id=%s changed=%s", video_id, ",".join(changed) or "none")
     return {"ok": True}
 
@@ -1031,7 +1104,8 @@ def update_transcript(video_id: str, req: UpdateSegmentsRequest) -> dict:
 def _referenced_extra_ids() -> set[str]:
     """Scan all project meta files for extra_audio_id references. Used by
     delete + orphan-sweep to avoid removing an extra audio file that another
-    project still points at."""
+    project still points at. Reads BOTH the legacy single-track form
+    (`audio.extra_audio_id`) and the multi-track form (`audio.extras: list`)."""
     ids: set[str] = set()
     try:
         for f in UPLOADS_DIR.glob("*.json"):
@@ -1039,9 +1113,19 @@ def _referenced_extra_ids() -> set[str]:
                 data = json.loads(f.read_text())
             except Exception:
                 continue
-            pid = ((data.get("project") or {}).get("audio") or {}).get("extra_audio_id")
-            if pid:
-                ids.add(pid)
+            audio = (data.get("project") or {}).get("audio") or {}
+            # Legacy single-track form
+            legacy = audio.get("extra_audio_id")
+            if legacy:
+                ids.add(legacy)
+            # Multi-track form
+            for entry in audio.get("extras") or []:
+                if isinstance(entry, dict):
+                    eid = entry.get("id")
+                    if eid:
+                        ids.add(eid)
+                elif isinstance(entry, str):
+                    ids.add(entry)
     except Exception:  # pragma: no cover
         pass
     return ids
@@ -1083,6 +1167,10 @@ def delete_transcript(video_id: str, drop_video: bool = False) -> dict:
     if drop_video and media is not None:
         media.unlink()
         removed.append("video")
+    preview = _preview_path(video_id)
+    if drop_video and preview.exists():
+        preview.unlink()
+        removed.append("preview")
     if out.exists():
         out.unlink()
         removed.append("output")
@@ -1122,13 +1210,26 @@ def delete_transcript(video_id: str, drop_video: bool = False) -> dict:
     for key in [k for k in list(_peaks_cache.keys()) if k[0] == f"v:{video_id}"]:
         _peaks_cache.pop(key, None)
 
-    # Extra audio: delete only if no OTHER project references it.
-    extra_id = ((meta_data.get("project") or {}).get("audio") or {}).get("extra_audio_id")
-    if extra_id:
-        still_in_use = extra_id in _referenced_extra_ids()
-        if not still_in_use:
+    # Extra audio: collect ALL ids this project owns (legacy single field
+    # plus the multi-track `extras` list), and drop the file for any id
+    # that no OTHER project still references.
+    audio_meta = (meta_data.get("project") or {}).get("audio") or {}
+    extra_ids_owned: list[str] = []
+    legacy_extra = audio_meta.get("extra_audio_id")
+    if legacy_extra:
+        extra_ids_owned.append(legacy_extra)
+    for entry in audio_meta.get("extras") or []:
+        if isinstance(entry, dict) and entry.get("id"):
+            extra_ids_owned.append(entry["id"])
+        elif isinstance(entry, str):
+            extra_ids_owned.append(entry)
+    if extra_ids_owned:
+        still_referenced = _referenced_extra_ids()
+        for eid in extra_ids_owned:
+            if eid in still_referenced:
+                continue
             for ext in _AUDIO_EXTS:
-                p = UPLOADS_DIR / f"extra_{extra_id}.{ext}"
+                p = UPLOADS_DIR / f"extra_{eid}.{ext}"
                 if p.exists():
                     p.unlink()
                     removed.append("extra_audio")
@@ -1218,6 +1319,9 @@ def cancel_transcribe(video_id: str) -> dict:
 @app.get("/api/video/{video_id}")
 def api_video(video_id: str) -> FileResponse:
     _validate_video_id(video_id)
+    preview = _preview_path(video_id)
+    if preview.exists():
+        return FileResponse(preview, media_type="video/mp4")
     path = _find_media_file(video_id)
     if path is None:
         raise HTTPException(status_code=404, detail="video not found")
@@ -1392,11 +1496,9 @@ def cancel_transcribe_extra(extra_audio_id: str) -> dict:
     return {"ok": True, "cancelled": True}
 
 
-@app.post("/api/extra-audio", response_model=ExtraAudioResponse)
-async def api_extra_audio(
-    file: UploadFile = File(...),
-) -> ExtraAudioResponse:
-    """Upload an extra audio track for the mix. Video files rejected."""
+def _store_extra_audio(file: UploadFile) -> ExtraAudioResponse:
+    """Write an uploaded audio file to uploads/extra_<hash>.<ext> (dedup by
+    content hash) and probe it."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="missing filename")
     ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
@@ -1432,6 +1534,122 @@ async def api_extra_audio(
         duration=info.duration,
         name=file.filename,
     )
+
+
+@app.post("/api/extra-audio", response_model=ExtraAudioResponse)
+async def api_extra_audio(
+    file: UploadFile = File(...),
+) -> ExtraAudioResponse:
+    """Upload an extra audio track for the mix. Video files rejected."""
+    return _store_extra_audio(file)
+
+
+@app.get("/api/presets")
+def api_presets() -> dict:
+    """Saved project presets (style, placement, canvas) by name."""
+    return {name: preset_project(name) for name in PRESETS}
+
+
+@app.post("/api/projects")
+async def api_create_project(
+    video: UploadFile = File(...),
+    tracks: list[UploadFile] = File(default=[]),
+    manifest: str = Form(default="{}"),
+) -> dict:
+    """Create a ready-to-edit project in one call: a video, extra audio
+    tracks (voice, effects, music...), subtitles transcribed from the chosen
+    track, and the style/canvas of a preset. The whole state lives on the
+    server; `url` opens it in the editor.
+
+    `manifest` (JSON): {name?, preset?, language?, model?, subtitles?,
+    source_volume?, tracks: [{role, volume}], segments?} with one `tracks`
+    entry per uploaded track, in order. `subtitles` names a track role,
+    "source" for the video's own audio, or null for none. `segments`
+    ([{start, end, text, words}]) are ready subtitles for that track: they
+    are used as they are instead of transcribing."""
+    try:
+        spec = ProjectManifest.model_validate_json(manifest)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"invalid manifest: {exc}")
+    if len(spec.tracks) not in (0, len(tracks)):
+        raise HTTPException(status_code=422, detail=f"manifest lists {len(spec.tracks)} tracks, {len(tracks)} uploaded")
+    if spec.preset is not None and spec.preset not in PRESETS:
+        raise HTTPException(status_code=422, detail=f"unknown preset {spec.preset!r} (known: {sorted(PRESETS)})")
+    roles = [t.role for t in spec.tracks] or ["extra"] * len(tracks)
+    if spec.subtitles not in (None, "source") and spec.subtitles not in roles:
+        raise HTTPException(status_code=422, detail=f"no track with role {spec.subtitles!r} for subtitles")
+
+    ext = _ext_from_filename(video.filename)
+    if ext not in _VIDEO_EXTS:
+        raise HTTPException(status_code=415, detail=f"unsupported video type: .{ext}")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = UPLOADS_DIR / f".incoming-project-{os.getpid()}-{id(video)}"
+    with tmp.open("wb") as out:
+        while chunk := video.file.read(1 << 20):
+            out.write(chunk)
+    base = _finalize_uploaded_media(
+        tmp_path=tmp, ext=ext, filename=spec.name or video.filename,
+        language=spec.language, model=spec.model, generate_subs=False, jid=None,
+    )
+    video_id = base.video_id
+
+    stored = [_store_extra_audio(f) for f in tracks]
+    volumes = [t.volume for t in spec.tracks] or [1.0] * len(tracks)
+    track_info = [
+        {"role": role, "id": s.extra_audio_id, "name": role if s.name.rsplit(".", 1)[0] == role else f"{role} – {s.name}", "duration": s.duration, "volume": vol}
+        for role, s, vol in zip(roles, stored, volumes)
+    ]
+
+    # Subtitles: whisper on the chosen track.
+    segments: list[Segment] = []
+    subtitle_track = "source"
+    detected = None
+    if spec.subtitles is not None:
+        if spec.subtitles == "source":
+            path = _find_media_file(video_id)
+        else:
+            chosen = next(t for t in track_info if t["role"] == spec.subtitles)
+            subtitle_track = chosen["id"]
+            path = _find_extra_audio(chosen["id"])
+        if spec.segments is not None:
+            segments, detected = spec.segments, spec.language
+        else:
+            segments, detected = await asyncio.to_thread(
+                transcribe_stream, path, language=spec.language, model_name=spec.model,
+            )
+
+    project = preset_project(spec.preset) if spec.preset else {"use_subs": True}
+    project.update({
+        "audio": {
+            "source_volume": spec.source_volume,
+            "extras": [{k: t[k] for k in ("id", "volume", "name", "duration")} for t in track_info],
+        },
+        "subtitle_track": subtitle_track,
+        "extra_segments": (
+            {subtitle_track: [s.model_dump() for s in segments]} if subtitle_track != "source" else {}
+        ),
+        "updated_at": time.time(),
+    })
+    patch: dict = {"project": project, "status": "done", "percent": 100}
+    if subtitle_track == "source" and spec.subtitles is not None:
+        patch["segments"] = [s.model_dump() for s in segments]
+        patch["language"] = detected
+    if spec.name:
+        patch["original_filename"] = spec.name
+    _update_meta(video_id, patch)
+    log.info(
+        "projects.created video_id=%s tracks=%d subtitles=%s segments=%d preset=%s",
+        video_id, len(track_info), subtitle_track, len(segments), spec.preset,
+    )
+    return {
+        "video_id": video_id,
+        "url": f"/?project={video_id}",
+        "tracks": track_info,
+        "subtitle_track": subtitle_track,
+        "language": detected,
+        "segments": len(segments),
+        "words": sum(len(s.words) for s in segments),
+    }
 
 
 _peaks_cache: dict[tuple[str, int], list[float]] = {}
@@ -1536,6 +1754,14 @@ async def api_peaks(
     return JSONResponse({"peaks": values})
 
 
+@app.post("/api/export/{video_id}/cancel")
+def cancel_export(video_id: str) -> dict:
+    """Stop the running export of this project: its ffmpeg is killed and the
+    frame loop ends; the export call answers 409 and leaves no output file."""
+    _validate_video_id(video_id)
+    return {"ok": True, "cancelled": export_jobs.cancel(video_id)}
+
+
 @app.post("/api/export", response_model=ExportResponse)
 async def api_export(
     req: ExportRequest,
@@ -1546,7 +1772,7 @@ async def api_export(
     jid = job_id or x_job_id
     t0 = time.perf_counter()
     log.info(
-        "export.request video_id=%s mode=%s segments=%d trim_silences=%s trim=(%.2f,%.2f) audio=(src=%.2f,extra=%s) job_id=%s",
+        "export.request video_id=%s mode=%s segments=%d trim_silences=%s trim=(%.2f,%.2f) audio=(src=%.2f,extras=%d) subtitle_track=%s job_id=%s",
         req.video_id,
         req.style.mode,
         len(req.segments),
@@ -1554,7 +1780,8 @@ async def api_export(
         req.trim.in_sec,
         req.trim.out_sec,
         req.audio.source_volume,
-        req.audio.extra_audio_id,
+        len(req.audio.extras),
+        req.subtitle_track,
         jid,
     )
     media = _find_media_file(req.video_id)
@@ -1579,11 +1806,28 @@ async def api_export(
     edge_trim_active = (trim_in > 0.01) or (trim_out < info.duration - 0.01)
     clipped_duration = trim_out - trim_in
 
+    # Resolve the active subtitle track. "source" is the source-video
+    # transcript; any extra_audio_id present in audio.extras maps onto that
+    # extra. An unknown id (e.g. user removed the extra but client still
+    # sent its old id) falls back to "source" silently.
+    extras_ids = {e.id for e in req.audio.extras}
+    if req.subtitle_track == "source":
+        effective_subtitle_track = "source"
+    elif req.subtitle_track in extras_ids:
+        effective_subtitle_track = req.subtitle_track
+    else:
+        if req.subtitle_track:
+            log.warning(
+                "export.unknown_subtitle_track id=%s — falling back to source",
+                req.subtitle_track,
+            )
+        effective_subtitle_track = "source"
+
     segments_for_render = req.segments
-    # Extra-track subtitles ride the master extra-audio timeline; they are
-    # NOT clipped to the source video's trim window (their timestamps refer
-    # to the extra audio, not to the original video).
-    if edge_trim_active and req.subtitle_track != "extra":
+    # Source-track subtitles are tied to the source video timeline and need
+    # clipping when the user trimmed in/out. Extra-track subtitles ride the
+    # extra-audio timeline as-is and must NOT be clipped.
+    if edge_trim_active and effective_subtitle_track == "source":
         segments_for_render = _clip_segments_to_trim(req.segments, trim_in, trim_out)
 
     keeps: list[tuple[float, float]] | None = None
@@ -1604,48 +1848,62 @@ async def api_export(
             clipped_duration,
         )
 
-    # ---- resolve extra audio (optional) ----
-    extra_audio_path: Path | None = None
-    if req.audio.extra_audio_id:
-        extra_audio_path = _find_extra_audio(req.audio.extra_audio_id)
-        if extra_audio_path is None:
-            # Hard-fail when the user explicitly relies on the track for
-            # loop-mode duration; soft-warn when it's just a mix that we can
-            # render without (so the export still produces something usable).
-            if req.trim.loop:
-                log.warning(
-                    "export.extra_audio_missing id=%s loop=true — refusing export",
-                    req.audio.extra_audio_id,
-                )
-                raise HTTPException(
-                    status_code=410,
-                    detail=(
-                        "Extra audio track is missing on the server "
-                        "(file was cleaned up). Re-upload it before "
-                        "exporting in loop mode."
-                    ),
-                )
-            log.warning("export.extra_audio_missing id=%s — proceeding without mix", req.audio.extra_audio_id)
+    # ---- resolve extras list (multi-track) ----
+    # Each entry becomes (Path, volume) for the renderer. Missing files are
+    # dropped with a warning; in loop mode the FIRST track is the duration
+    # driver, so if it's the missing one we hard-fail (no point rendering a
+    # loop without a length).
+    resolved_extras: list[tuple[Path, float]] = []
+    missing_extra_ids: list[str] = []
+    for e in req.audio.extras:
+        p = _find_extra_audio(e.id)
+        if p is None:
+            missing_extra_ids.append(e.id)
+            continue
+        resolved_extras.append((p, e.volume))
+    if missing_extra_ids:
+        log.warning("export.extras_missing ids=%s", missing_extra_ids)
 
-    # ---- loop mode (Coub-style): repeat the trimmed slice across the extra
-    # audio's full duration. Only active when both sides agree.
-    loop_active = bool(req.trim.loop) and extra_audio_path is not None and not info.is_audio_only
+    if req.trim.loop:
+        first_id = req.audio.extras[0].id if req.audio.extras else None
+        first_path = (
+            resolved_extras[0][0]
+            if resolved_extras and (first_id is not None and first_id not in missing_extra_ids)
+            else None
+        )
+        if first_path is None:
+            log.warning(
+                "export.loop_driver_missing first_id=%s missing=%s — refusing export",
+                first_id, missing_extra_ids,
+            )
+            raise HTTPException(
+                status_code=410,
+                detail=(
+                    "Loop track is missing on the server (file was cleaned "
+                    "up). Re-upload the first extra track or turn loop off."
+                ),
+            )
+
+    # ---- loop mode (Coub-style): repeat the trimmed slice across the FIRST
+    # extra track's full duration. ----
+    loop_active = bool(req.trim.loop) and len(resolved_extras) > 0 and not info.is_audio_only
     loop_total_duration: float | None = None
     if loop_active:
+        driver_path, _vol = resolved_extras[0]
         try:
-            extra_info = probe(extra_audio_path)
-            extra_dur = float(extra_info.duration)
+            driver_info = probe(driver_path)
+            driver_dur = float(driver_info.duration)
         except Exception as exc:
-            log.warning("export.loop_probe_failed extra=%s err=%s", extra_audio_path, exc)
-            extra_dur = 0.0
-        if extra_dur > 0:
+            log.warning("export.loop_probe_failed extra=%s err=%s", driver_path, exc)
+            driver_dur = 0.0
+        if driver_dur > 0:
             loop_clip_duration = clipped_duration  # short slice
-            loop_total_duration = extra_dur
-            new_duration = extra_dur
+            loop_total_duration = driver_dur
+            new_duration = driver_dur
             # Source-track subtitles: stamp copies onto each iteration so each
             # loop displays them. Extra-track subtitles already ride the
-            # master extra-audio timeline and need no expansion.
-            if req.subtitle_track == "source":
+            # driver extra-audio timeline and need no expansion.
+            if effective_subtitle_track == "source":
                 from .loop_segments import expand_loop_segments
                 segments_for_render = expand_loop_segments(
                     segments_for_render,
@@ -1655,15 +1913,15 @@ async def api_export(
                 )
             log.info(
                 "export.loop active clip=%.2fs total=%.2fs subtitle_track=%s",
-                loop_clip_duration, loop_total_duration, req.subtitle_track,
+                loop_clip_duration, loop_total_duration, effective_subtitle_track,
             )
         else:
             loop_active = False  # bail out, treat as normal export
 
     log.info(
-        "export.render start target=%dx%d audio_only=%s duration=%.2fs trim_edges=(%.2f,%.2f) extra_audio=%s loop=%s",
+        "export.render start target=%dx%d audio_only=%s duration=%.2fs trim_edges=(%.2f,%.2f) extras=%d loop=%s",
         resolved.target_w, resolved.target_h, info.is_audio_only, new_duration,
-        trim_in, trim_out, extra_audio_path, loop_active,
+        trim_in, trim_out, len(resolved_extras), loop_active,
     )
 
     out = _output_path(req.video_id)
@@ -1686,7 +1944,7 @@ async def api_export(
     trim_active = keeps is not None
     canvas_transform = bool(resolved.ffmpeg_filter)
     audio_mix_active = (
-        extra_audio_path is not None or abs(req.audio.source_volume - 1.0) > 1e-3
+        len(resolved_extras) > 0 or abs(req.audio.source_volume - 1.0) > 1e-3
     )
 
     trim_duration_arg = clipped_duration if edge_trim_active else None
@@ -1719,7 +1977,7 @@ async def api_export(
                 log.info("export.path stream_copy")
                 try:
                     simple_export.run_stream_copy(
-                        source=media, out=out, on_progress=on_progress,
+                        source=media, out=out, on_progress=on_progress, job=job,
                     )
                     return
                 except RuntimeError as exc:
@@ -1738,11 +1996,11 @@ async def api_export(
                 trim_in=trim_in,
                 trim_duration=loop_trim_duration_arg,
                 source_volume=req.audio.source_volume,
-                extra_audio=extra_audio_path,
-                extra_volume=req.audio.extra_volume,
+                extras=resolved_extras,
                 watermark_path=watermark_path,
                 source_has_audio=info.has_audio,
                 loop_total_duration=loop_total_duration,
+                job=job,
             )
             return
         log.info(
@@ -1767,18 +2025,26 @@ async def api_export(
             trim_in=trim_in,
             trim_duration=loop_trim_duration_arg,
             source_volume=req.audio.source_volume,
-            extra_audio=extra_audio_path,
-            extra_volume=req.audio.extra_volume,
+            extras=resolved_extras,
             watermark=wm_active,
             source_has_audio=info.has_audio,
             loop_total_duration=loop_total_duration,
+            job=job,
         )
 
+    job = export_jobs.begin(req.video_id)
     try:
         await asyncio.to_thread(do_render)
     except Exception as exc:
+        # A killed ffmpeg can surface as a plain failure before the flag is checked.
+        if isinstance(exc, export_jobs.ExportCancelled) or job.cancelled:
+            log.info("export.cancelled video_id=%s", req.video_id)
+            out.unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="export cancelled")
         log.exception("export.failed video_id=%s err=%s", req.video_id, exc)
         raise HTTPException(status_code=500, detail=f"export failed: {exc}")
+    finally:
+        export_jobs.end(job)
 
     out_size = out.stat().st_size if out.exists() else 0
     elapsed = time.perf_counter() - t0

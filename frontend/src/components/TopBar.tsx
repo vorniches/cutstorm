@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { exportVideo, downloadUrl, type ExportFormat, type GifQuality } from "../api";
+import { cancelExport, exportVideo, downloadUrl, ExportCancelledError, type ExportFormat, type GifQuality } from "../api";
 import logoUrl from "../assets/lockup.png";
 import { newJobId, openProgressWs } from "../progress";
 import { useStore } from "../store";
@@ -40,6 +40,7 @@ export function TopBar({ onOpenSidebar }: TopBarProps) {
   const newProject = useStore((s) => s.newProject);
   const [format, setFormat] = useState<ExportFormat>("mp4");
   const [gifQuality, setGifQuality] = useState<GifQuality>("medium");
+  const [cancelling, setCancelling] = useState(false);
 
   async function onExport() {
     if (!videoId) return;
@@ -79,11 +80,23 @@ export function TopBar({ onOpenSidebar }: TopBarProps) {
       setTimeout(() => a.remove(), 500);
       setProgress("done", 100);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!(err instanceof ExportCancelledError)) setError(err instanceof Error ? err.message : String(err));
       setProgress("idle", 0);
     } finally {
       setBusy("idle");
+      setCancelling(false);
       ws.close();
+    }
+  }
+
+  async function onCancelExport() {
+    if (!videoId || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelExport(videoId);
+    } catch (err) {
+      setCancelling(false);
+      setError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -146,14 +159,27 @@ export function TopBar({ onOpenSidebar }: TopBarProps) {
                   <option value="high">High · 720px · 20fps</option>
                 </select>
               )}
-              <button
-                className="primary"
-                onClick={onExport}
-                disabled={busy !== "idle"}
-                data-testid="export-button"
-              >
-                {busy === "exporting" ? "Exporting…" : "Export"}
-              </button>
+              {busy === "exporting" ? (
+                <button
+                  className="primary export-cancel"
+                  onClick={() => void onCancelExport()}
+                  disabled={cancelling}
+                  data-testid="export-button"
+                  title="Cancel the export"
+                >
+                  <span className="export-cancel-busy">{cancelling ? "Cancelling…" : "Exporting…"}</span>
+                  <span className="export-cancel-action">{cancelling ? "Cancelling…" : "Cancel"}</span>
+                </button>
+              ) : (
+                <button
+                  className="primary"
+                  onClick={onExport}
+                  disabled={busy !== "idle"}
+                  data-testid="export-button"
+                >
+                  Export
+                </button>
+              )}
             </div>
           </>
         )}
