@@ -22,13 +22,8 @@ test("progress bar advances during export encoding", async ({ page }) => {
   await expect(page.getByTestId("segment-0")).toBeVisible({ timeout: 120_000 });
 
   await page.getByTestId("export-button").click();
-  try {
-    await page.waitForEvent("download", { timeout: 120_000 });
-  } catch {
-    /* ignore — we assert on frames */
-  }
-
-  const distinct = new Set(encodeFrames.map((f) => f.percent));
-  expect(distinct.size).toBeGreaterThanOrEqual(2);
-  expect(Math.max(...distinct, 0)).toBeGreaterThan(0);
+  // Two distinct percents prove the bar advances; the export need not finish.
+  const distinct = () => new Set(encodeFrames.map((f) => f.percent));
+  await expect.poll(() => distinct().size, { timeout: 90_000 }).toBeGreaterThanOrEqual(2);
+  expect(Math.max(...distinct(), 0)).toBeGreaterThan(0);
 });
