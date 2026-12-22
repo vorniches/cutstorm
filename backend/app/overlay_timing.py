@@ -1,41 +1,59 @@
 from __future__ import annotations
 
-from typing import Iterable
+from bisect import bisect_left, bisect_right
+from typing import Hashable, Optional, Sequence
 
 from .ass_builder import _words_or_synth
-from .models import Segment, Style
+from .models import Segment, Style, Word
 from .sentence_chunks import chunks_by_sentence
 
 
-def compute_overlay_change_times(
-    segments: Iterable[Segment],
+def overlay_states(
+    segments: Sequence[Segment],
     style: Style,
-    duration: float,
-) -> list[float]:
-    """Sorted list of timestamps where the subtitle overlay content changes.
+    times: Sequence[float],
+) -> list[Hashable]:
+    """What the subtitle overlay shows at each of the (ascending) `times`.
 
-    Between consecutive points the overlay renders identically, so a caller
-    can reuse the same rasterized frame for every output frame whose
-    timestamp falls in that interval.
+    Two frames with equal states are rendered as the same image, so a caller
+    can reuse one screenshot for both. `None` is an empty overlay.
 
-    Always starts with 0.0 and includes `duration` so callers can index
-    pairs (points[i], points[i+1]) to cover the whole timeline.
-
-    For karaoke/word modes, segments without word-level alignment fall back
-    to synthesized even-spaced word boundaries (mirrors the frontend's
-    `wordsOf` helper) so dedup still emits per-word change points instead
-    of freezing the whole segment on one frame.
+    This mirrors `SubtitleOverlay.tsx`: the first segment with
+    start <= t <= end is active, and inside it the latest chunk and word whose
+    start is not after t. Keep the two in step.
     """
-    points: set[float] = {0.0, round(max(0.0, duration), 3)}
-    for seg in segments:
-        points.add(round(seg.start, 3))
-        points.add(round(seg.end, 3))
-        if style.mode == "karaoke":
-            for w in _words_or_synth(seg):
-                points.add(round(w.start, 3))
-        elif style.mode == "word":
-            ws = _words_or_synth(seg)
-            chunk_size = max(1, style.words_per_chunk)
-            for chunk in chunks_by_sentence(ws, chunk_size):
-                points.add(round(chunk[0].start, 3))
-    return sorted(p for p in points if p >= 0.0)
+    states: list[Hashable] = [None] * len(times)
+    # Backwards, so that where segments overlap the first one wins.
+    for seg in reversed(segments):
+        lo, hi = bisect_left(times, seg.start), bisect_right(times, seg.end)
+        if lo >= hi:
+            continue
+        chunks = (
+            [] if style.mode == "phrase"
+            else chunks_by_sentence(_words_or_synth(seg), max(1, style.words_per_chunk))
+        )
+        for i in range(lo, hi):
+            states[i] = _state_at(seg, chunks, style, times[i])
+    return states
+
+
+def _state_at(seg: Segment, chunks: list[list[Word]], style: Style, t: float) -> Hashable:
+    if style.mode == "phrase":
+        return seg.text or None
+    c = _latest([chunk[0] for chunk in chunks], t)
+    if c is None:
+        return None
+    texts = tuple(w.text for w in chunks[c])
+    if style.mode == "word":
+        return texts
+    return texts, _latest(chunks[c], t)
+
+
+def _latest(words: Sequence[Word], t: float) -> Optional[int]:
+    """Index of the last word before the first one that starts after `t`."""
+    active = None
+    for i, w in enumerate(words):
+        if w.start > t:
+            break
+        active = i
+    return active

@@ -39,6 +39,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Segments stream live into the UI as Whisper emits them
     - [x] Survives a page reload mid-transcribe
     - [x] Numbers written in digits are timed by how they are spoken, so "4,195,835" stays on screen as long as it is read
+    - [x] Known text is timed without recognising it first (API, experimental)
     - [x] CPU by default, CUDA supported
     - [ ] Speaker diarization
 - [x] **Edit the transcript**
@@ -64,7 +65,8 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] MP4 with burned-in subtitles via ffmpeg
     - [x] GIF export with Low / Medium / High quality presets
     - [x] Live progress over WebSocket
-    - [x] Cancel a running export
+    - [x] Hardware H.264 encoding on Apple silicon (native run)
+    - [x] Exports queue up and render one at a time; a running or waiting one can be cancelled
     - [ ] SRT / VTT sidecar download
     - [ ] WebM / ProRes targets
 - [x] **Runs anywhere**
@@ -131,6 +133,18 @@ Another program can hand Cut/Storm a finished cut and get a project back that is
 
 `GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold, no watermark.
 
+### Timing a known text
+
+When the words of a recording are known, for example a voice-over read from a script, they can be timed without transcribing. Upload the recording to `POST /api/extra-audio` (form field `file`), then call `POST /api/transcribe-extra` with the form fields:
+
+- `extra_audio_id`: the id from the upload;
+- `language`: a language code such as `en` (`auto` always transcribes);
+- `text`: what the recording should say.
+
+The alignment model times the text and roughly checks that it was the text that was read. If the reader left it, or the recording is longer than 30 seconds, Whisper transcribes as usual. The answer has the same `segments` either way.
+
+This is experimental: the check is tuned on English takes by a single speaker, and a single short word swapped for another can go unnoticed.
+
 ## Configuration
 
 Environment variables (see `docker-compose.yml`):
@@ -161,7 +175,7 @@ One container, two parts:
 - FastAPI backend in `backend/app/` — upload, yt-dlp, Whisper, ffmpeg, WebSocket progress
 - React + Vite frontend in `frontend/src/` — Zustand state, live preview, drag/resize UI
 
-Subtitle rendering goes through headless Chromium: each frame's overlay is rendered by Playwright, ffmpeg composites it onto the source video. The preview and the export use the same renderer, so what you see in the browser is what you get in the MP4.
+Subtitle rendering goes through headless Chromium: Playwright takes one picture of every distinct state of the overlay (a phrase, or an active word in it), ffmpeg composites them onto the source video frame by frame. The preview and the export use the same renderer, so what you see in the browser is what you get in the MP4.
 
 Progress flows over `/ws/progress/{job_id}`. Long operations (download, transcribe, encode) push `{phase, percent}` messages; the frontend drives the progress bar from them. Transcription state is persisted to `meta.json` incrementally, so a page reload mid-run can reconnect to the same job and catch up on any missed segments.
 

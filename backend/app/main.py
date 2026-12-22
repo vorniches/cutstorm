@@ -9,6 +9,7 @@ import re
 import subprocess
 import time
 from contextlib import asynccontextmanager
+from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -45,7 +46,7 @@ from .models import (
     UpdateSegmentsRequest,
     Word,
 )
-from .transcribe import _get_fw_model, probe, transcribe, transcribe_stream
+from .transcribe import _get_fw_model, align_known_text, probe, transcribe, transcribe_stream
 from .presets import PRESETS, preset_project
 
 UPLOADS_DIR = Path(os.environ.get("UPLOADS_DIR", "/data/uploads"))
@@ -1368,10 +1369,13 @@ async def api_transcribe_extra(
     extra_audio_id: str = Form(...),
     language: str | None = Form(default="ru"),
     model: str | None = Form(default=None),
+    text: str | None = Form(default=None),
     job_id: str | None = Query(default=None),
     x_job_id: str | None = Header(default=None),
 ) -> dict:
-    """Run whisper on a previously uploaded extra audio track. Streams progress
+    """Run whisper on a previously uploaded extra audio track. When `text` says
+    what the track should contain, that text is timed directly and whisper only
+    runs if the recording does not follow it. Streams progress
     via the same WS channel as /api/transcribe (phases prefixed with
     `extra_*`), then returns the final segments. The result is NOT cached on
     disk — extra-audio transcripts are stored client-side in the project
@@ -1421,6 +1425,11 @@ async def api_transcribe_extra(
         return cancel_flag["v"]
 
     def worker() -> tuple[list[Segment], str | None]:
+        if text:
+            known = align_known_text(extra_path, text, language)
+            if known is not None:
+                on_segment(known, 0, 100)
+                return [known], language
         return transcribe_stream(
             extra_path,
             language=language,
@@ -1964,6 +1973,8 @@ async def api_export(
         clipped_duration if (loop_active and clipped_duration > 0) else trim_duration_arg
     )
 
+    fps = info.fps or Fraction(renderer.RENDER_FPS)
+
     def do_render() -> None:
         if not has_overlay and not info.is_audio_only:
             if (
@@ -2000,6 +2011,7 @@ async def api_export(
                 watermark_path=watermark_path,
                 source_has_audio=info.has_audio,
                 loop_total_duration=loop_total_duration,
+                fps=fps,
                 job=job,
             )
             return
@@ -2022,6 +2034,7 @@ async def api_export(
             is_audio_only=info.is_audio_only,
             select_expr=select_expr,
             on_progress=on_progress,
+            fps=fps,
             trim_in=trim_in,
             trim_duration=loop_trim_duration_arg,
             source_volume=req.audio.source_volume,
@@ -2032,15 +2045,26 @@ async def api_export(
             job=job,
         )
 
+    def render_or_clean_up() -> None:
+        # The partial file goes before the next render in the queue starts: that
+        # one may be writing to the same path.
+        try:
+            do_render()
+        except Exception:
+            if job.cancelled:
+                out.unlink(missing_ok=True)
+            raise
+
     job = export_jobs.begin(req.video_id)
     try:
-        await asyncio.to_thread(do_render)
-    except Exception as exc:
+        await asyncio.wrap_future(job.submit(render_or_clean_up))
+    except (Exception, asyncio.CancelledError) as exc:
         # A killed ffmpeg can surface as a plain failure before the flag is checked.
-        if isinstance(exc, export_jobs.ExportCancelled) or job.cancelled:
+        if job.cancelled:
             log.info("export.cancelled video_id=%s", req.video_id)
-            out.unlink(missing_ok=True)
             raise HTTPException(status_code=409, detail="export cancelled")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         log.exception("export.failed video_id=%s err=%s", req.video_id, exc)
         raise HTTPException(status_code=500, detail=f"export failed: {exc}")
     finally:

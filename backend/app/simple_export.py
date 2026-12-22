@@ -14,10 +14,12 @@ from __future__ import annotations
 import logging
 import subprocess
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Optional
 
 from .export_jobs import ExportJob
+from .video_codec import h264_args
 
 log = logging.getLogger(__name__)
 
@@ -59,13 +61,13 @@ def run_filter_only(
     watermark_path: Path | None = None,
     source_has_audio: bool = True,
     loop_total_duration: float | None = None,
-    fps: int = 30,
+    fps: Fraction | int = 30,
     job: ExportJob | None = None,
 ) -> None:
     """Case B: canvas transform and/or trim, but no subtitle overlay.
 
-    Re-encodes video through the same libx264 settings as the renderer path
-    (crf=16, preset=slow, yuv420p) so outputs stay visually consistent.
+    Re-encodes video through the same encoder settings as the renderer path
+    (see `video_codec`) so outputs stay visually consistent.
 
     Inputs:
         [0:v] / [0:a]   — source video / source audio
@@ -186,10 +188,7 @@ def run_filter_only(
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]", *audio_map,
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-preset", "slow",
-        "-crf", "16",
+        *h264_args(target_w, target_h, fps),
     ]
     # -shortest keeps output bounded: the watermark loop / aloop chains
     # are infinite, the source video and (in loop mode) the looped video

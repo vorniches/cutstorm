@@ -5,14 +5,21 @@ every ffmpeg process they start to `job.track`, and check `job.raise_if_cancelle
 between frames. `cancel(video_id)` flips the flag and kills the tracked
 processes, so a long render stops at once instead of finishing in the
 background.
+
+Renders run one at a time, in the order they were asked for: each one already
+keeps the whole machine busy, and side by side they only slow each other down.
 """
 from __future__ import annotations
 
 import logging
 import subprocess
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Callable
 
 log = logging.getLogger(__name__)
+
+_renders = ThreadPoolExecutor(max_workers=1, thread_name_prefix="export")
 
 
 class ExportCancelled(Exception):
@@ -25,6 +32,7 @@ class ExportJob:
         self._cancelled = threading.Event()
         self._procs: list[subprocess.Popen] = []
         self._lock = threading.Lock()
+        self._render: Future | None = None
 
     @property
     def cancelled(self) -> bool:
@@ -40,10 +48,22 @@ class ExportJob:
         if self.cancelled:
             raise ExportCancelled(self.video_id)
 
+    def submit(self, render: Callable[[], None]) -> Future:
+        """Queue the render. Cancelling the job while it waits cancels the future."""
+        future = _renders.submit(render)
+        with self._lock:
+            self._render = future
+        if self.cancelled:
+            future.cancel()
+        return future
+
     def cancel(self) -> None:
         self._cancelled.set()
         with self._lock:
             procs = list(self._procs)
+            render = self._render
+        if render is not None:
+            render.cancel()  # only has an effect while it is still waiting
         for proc in procs:
             _kill(proc)
 
