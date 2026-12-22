@@ -65,7 +65,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] GIF export with Low / Medium / High quality presets
     - [x] Live progress over WebSocket
     - [x] Hardware H.264 encoding on Apple silicon (native run)
-    - [x] Cancel a running export
+    - [x] Exports queue up and render one at a time; a running or waiting one can be cancelled
     - [ ] SRT / VTT sidecar download
     - [ ] WebM / ProRes targets
 - [x] **Runs anywhere**

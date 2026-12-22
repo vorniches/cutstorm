@@ -65,3 +65,28 @@ def test_a_process_tracked_after_cancel_is_killed_at_once():
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     job.track(proc)
     assert proc.wait(5) != 0
+
+
+def test_cancel_of_a_waiting_export_answers_at_once_and_keeps_the_old_file(client, monkeypatch):  # noqa: F811
+    release = threading.Event()
+    blocker = export_jobs.ExportJob("someone-else").submit(lambda: release.wait(20))
+    _clear_seed(VIDEO_ID)
+    _seed_video(VIDEO_ID, 1280, 720)
+    _output_path(VIDEO_ID).parent.mkdir(parents=True, exist_ok=True)
+    _output_path(VIDEO_ID).write_bytes(b"earlier export")
+    try:
+        result: dict = {}
+        worker = threading.Thread(target=lambda: result.update(r=client.post("/api/export", json=_body())))
+        worker.start()
+        for _ in range(100):
+            if client.post(f"/api/export/{VIDEO_ID}/cancel").json()["cancelled"]:
+                break
+            threading.Event().wait(0.05)
+        worker.join(5)
+        assert not worker.is_alive()
+        assert result["r"].status_code == 409
+        assert _output_path(VIDEO_ID).read_bytes() == b"earlier export"
+    finally:
+        release.set()
+        blocker.result(5)
+        _clear_seed(VIDEO_ID)

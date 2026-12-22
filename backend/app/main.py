@@ -2037,15 +2037,26 @@ async def api_export(
             job=job,
         )
 
+    def render_or_clean_up() -> None:
+        # The partial file goes before the next render in the queue starts: that
+        # one may be writing to the same path.
+        try:
+            do_render()
+        except Exception:
+            if job.cancelled:
+                out.unlink(missing_ok=True)
+            raise
+
     job = export_jobs.begin(req.video_id)
     try:
-        await asyncio.to_thread(do_render)
-    except Exception as exc:
+        await asyncio.wrap_future(job.submit(render_or_clean_up))
+    except (Exception, asyncio.CancelledError) as exc:
         # A killed ffmpeg can surface as a plain failure before the flag is checked.
-        if isinstance(exc, export_jobs.ExportCancelled) or job.cancelled:
+        if job.cancelled:
             log.info("export.cancelled video_id=%s", req.video_id)
-            out.unlink(missing_ok=True)
             raise HTTPException(status_code=409, detail="export cancelled")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         log.exception("export.failed video_id=%s err=%s", req.video_id, exc)
         raise HTTPException(status_code=500, detail=f"export failed: {exc}")
     finally:
