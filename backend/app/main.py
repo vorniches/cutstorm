@@ -9,6 +9,7 @@ import re
 import subprocess
 import time
 from contextlib import asynccontextmanager
+from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -1964,6 +1965,8 @@ async def api_export(
         clipped_duration if (loop_active and clipped_duration > 0) else trim_duration_arg
     )
 
+    fps = info.fps or Fraction(renderer.RENDER_FPS)
+
     def do_render() -> None:
         if not has_overlay and not info.is_audio_only:
             if (
@@ -2000,6 +2003,7 @@ async def api_export(
                 watermark_path=watermark_path,
                 source_has_audio=info.has_audio,
                 loop_total_duration=loop_total_duration,
+                fps=fps,
                 job=job,
             )
             return
@@ -2022,6 +2026,7 @@ async def api_export(
             is_audio_only=info.is_audio_only,
             select_expr=select_expr,
             on_progress=on_progress,
+            fps=fps,
             trim_in=trim_in,
             trim_duration=loop_trim_duration_arg,
             source_volume=req.audio.source_volume,

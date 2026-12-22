@@ -7,6 +7,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -22,6 +23,8 @@ class ProbeInfo:
     height: int
     is_audio_only: bool = False
     has_audio: bool = True
+    # Steady frame rate of the video; None when it has none to follow.
+    fps: Fraction | None = None
 
 
 def probe(video: Path) -> ProbeInfo:
@@ -29,7 +32,7 @@ def probe(video: Path) -> ProbeInfo:
         [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "stream=codec_type,width,height:format=duration",
+            "-show_entries", "stream=codec_type,width,height,r_frame_rate,time_base:format=duration",
             "-of", "json",
             str(video),
         ],
@@ -53,7 +56,24 @@ def probe(video: Path) -> ProbeInfo:
         height=int(vid.get("height", 0)),
         is_audio_only=False,
         has_audio=aud is not None,
+        fps=_steady_fps(vid),
     )
+
+
+def _steady_fps(stream: dict) -> Fraction | None:
+    """The stream's frame rate when every frame sits exactly on its grid.
+
+    None for rates above 60 (what ffprobe reports for variable frame rate) and
+    for containers whose clock cannot express the rate (Matroska's
+    milliseconds): an overlay on that grid would land a frame late.
+    """
+    try:
+        fps, tick = Fraction(stream["r_frame_rate"]), Fraction(stream["time_base"])
+        if 0 < fps <= 60 and (1 / fps / tick).denominator == 1:
+            return fps
+    except (KeyError, ValueError, ZeroDivisionError):
+        pass
+    return None
 
 
 import threading as _threading

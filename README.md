@@ -64,6 +64,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] MP4 with burned-in subtitles via ffmpeg
     - [x] GIF export with Low / Medium / High quality presets
     - [x] Live progress over WebSocket
+    - [x] Hardware H.264 encoding on Apple silicon (native run)
     - [x] Cancel a running export
     - [ ] SRT / VTT sidecar download
     - [ ] WebM / ProRes targets
@@ -161,7 +162,7 @@ One container, two parts:
 - FastAPI backend in `backend/app/` — upload, yt-dlp, Whisper, ffmpeg, WebSocket progress
 - React + Vite frontend in `frontend/src/` — Zustand state, live preview, drag/resize UI
 
-Subtitle rendering goes through headless Chromium: each frame's overlay is rendered by Playwright, ffmpeg composites it onto the source video. The preview and the export use the same renderer, so what you see in the browser is what you get in the MP4.
+Subtitle rendering goes through headless Chromium: Playwright takes one picture of every distinct state of the overlay (a phrase, or an active word in it), ffmpeg composites them onto the source video frame by frame. The preview and the export use the same renderer, so what you see in the browser is what you get in the MP4.
 
 Progress flows over `/ws/progress/{job_id}`. Long operations (download, transcribe, encode) push `{phase, percent}` messages; the frontend drives the progress bar from them. Transcription state is persisted to `meta.json` incrementally, so a page reload mid-run can reconnect to the same job and catch up on any missed segments.
 

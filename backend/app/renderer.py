@@ -8,26 +8,30 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shlex
 import subprocess
 import tempfile
 import time
+from fractions import Fraction
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Hashable, Iterable, Optional
 
 from playwright.async_api import async_playwright
 
 from .canvas import hex_to_ffmpeg_color
 from .export_jobs import ExportJob
 from .models import Canvas, Position, Segment, Size, Style
-from .overlay_timing import compute_overlay_change_times
+from .overlay_timing import overlay_states
+from .video_codec import h264_args
 
 log = logging.getLogger(__name__)
 
 ProgressCb = Callable[[int], None]
 
+# Overlay rate when the source has no steady rate to follow (audio-only, variable frame rate).
 RENDER_FPS = 60
+# Screenshots kept for reuse; a full-HD overlay PNG is tens of kilobytes.
+MAX_CACHED_SHOTS = 512
 RENDER_URL = "http://127.0.0.1:8000/?render=1"
 
 
@@ -58,16 +62,12 @@ def _build_render_state(
     }
 
 
-def _dedup_enabled() -> bool:
-    return os.environ.get("CUTSTORM_DEDUP", "0") != "0"
-
-
 async def _capture_frames(
     state: dict,
     target_w: int,
     target_h: int,
     duration: float,
-    fps: int,
+    fps: Fraction,
     segments: list[Segment],
     style: Style,
     on_frame: Callable[[bytes], None],
@@ -75,20 +75,14 @@ async def _capture_frames(
 ) -> int:
     """Drive headless Chromium, yield PNG bytes per frame via on_frame.
 
-    Renders one PNG per stable overlay-content interval instead of per frame:
-    `compute_overlay_change_times` gives the timestamps at which the overlay
-    actually changes. Between adjacent points the PNG is identical, so we
-    re-emit the cached bytes to ffmpeg's stdin for every frame in that
-    interval. Set `CUTSTORM_DEDUP=0` to force the old per-frame render path.
+    The overlay only changes when the active phrase or word does, so each
+    distinct state (see `overlay_states`) is photographed once, at the time of
+    a frame that shows it, and the same bytes are sent for every such frame.
     """
     total_frames = max(1, int(round(duration * fps)))
     last_pct = -10
-
-    if _dedup_enabled():
-        change_times = compute_overlay_change_times(segments, style, duration)
-    else:
-        # Legacy per-frame path: every frame timestamp is its own change point.
-        change_times = [i / fps for i in range(total_frames)] + [duration]
+    times = [float(i / fps) for i in range(total_frames)]
+    states = overlay_states(segments, style, times)
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(args=["--no-sandbox"])
@@ -106,44 +100,36 @@ async def _capture_frames(
         # Give fonts a beat to load (fontsource uses @font-face).
         await page.evaluate("() => document.fonts.ready")
 
-        ci = 0
-        cached_png: bytes | None = None
-        last_rendered_at: float = -1.0
+        shots: dict[Hashable, bytes] = {}
         renders = 0
-        reuses = 0
-
-        for i in range(total_frames):
-            t = i / fps
-            while ci + 1 < len(change_times) and change_times[ci + 1] <= t:
-                ci += 1
-            render_at = change_times[ci]
-
-            if cached_png is None or render_at != last_rendered_at:
-                await page.evaluate(f"window.__setFrameTime({render_at})")
+        for i, (t, state_key) in enumerate(zip(times, states)):
+            png = shots.get(state_key)
+            if png is None:
+                await page.evaluate(f"window.__setFrameTime({t})")
                 await page.wait_for_function(
                     "() => window.__renderReady === true",
                     timeout=5000,
                 )
-                cached_png = await page.screenshot(
+                png = await page.screenshot(
                     omit_background=True,
                     type="png",
                     full_page=False,
                     animations="disabled",
                 )
-                last_rendered_at = render_at
+                if len(shots) >= MAX_CACHED_SHOTS:
+                    shots.clear()
+                shots[state_key] = png
                 renders += 1
-            else:
-                reuses += 1
 
-            on_frame(cached_png)
+            on_frame(png)
             if on_progress is not None:
                 pct = int(i / total_frames * 100)
                 if pct >= last_pct + 5:
                     on_progress(min(99, pct))
                     last_pct = pct
         log.info(
-            "renderer.dedup renders=%d reuses=%d total_frames=%d change_points=%d",
-            renders, reuses, total_frames, len(change_times),
+            "renderer.capture renders=%d reuses=%d total_frames=%d fps=%s",
+            renders, total_frames - renders, total_frames, fps,
         )
         await browser.close()
     return total_frames
@@ -154,7 +140,7 @@ def _ffmpeg_cmd_video(
     out: Path,
     target_w: int,
     target_h: int,
-    fps: int,
+    fps: Fraction,
     canvas_filter: str,
     select_expr: str | None,
     trim_in: float = 0.0,
@@ -307,10 +293,7 @@ def _ffmpeg_cmd_video(
         "-filter_complex", filter_complex,
         "-map", "[v]",
         *audio_map,
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-preset", "slow",
-        "-crf", "16",
+        *h264_args(target_w, target_h, fps),
         *acopy,
         "-shortest",
         str(out),
@@ -323,7 +306,7 @@ def _ffmpeg_cmd_audio_only(
     out: Path,
     target_w: int,
     target_h: int,
-    fps: int,
+    fps: Fraction,
     bg_color: str,
     duration: float,
     select_expr: str | None,
@@ -391,10 +374,7 @@ def _ffmpeg_cmd_audio_only(
         "-filter_complex", filter_complex,
         "-map", "[v]",
         "-map", "[a]",
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-preset", "slow",
-        "-crf", "16",
+        *h264_args(target_w, target_h, fps),
         "-c:a", "aac",
         "-b:a", "192k",
         "-shortest",
@@ -418,7 +398,7 @@ def render_export(
     is_audio_only: bool,
     select_expr: str | None = None,
     on_progress: Optional[ProgressCb] = None,
-    fps: int = RENDER_FPS,
+    fps: Fraction = Fraction(RENDER_FPS),
     trim_in: float = 0.0,
     trim_duration: float | None = None,
     source_volume: float = 1.0,

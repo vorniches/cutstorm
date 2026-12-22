@@ -1,115 +1,60 @@
+"""overlay_states must say "same" exactly when SubtitleOverlay.tsx draws the same thing."""
 from __future__ import annotations
 
 from app.models import Segment, Style, Word
-from app.overlay_timing import compute_overlay_change_times
+from app.overlay_timing import overlay_states
 
 
-def _seg(start: float, end: float, words: list[tuple[float, float, str]] | None = None) -> Segment:
-    ws = [Word(start=s, end=e, text=t) for s, e, t in (words or [])]
-    return Segment(start=start, end=end, text=" ".join(w.text for w in ws) or "x", words=ws)
-
-
-def test_empty_segments_bracket_duration() -> None:
-    pts = compute_overlay_change_times([], Style(mode="phrase"), duration=10.0)
-    assert pts == [0.0, 10.0]
-
-
-def test_phrase_single_segment_four_points() -> None:
-    seg = _seg(2.0, 5.0)
-    pts = compute_overlay_change_times([seg], Style(mode="phrase"), duration=8.0)
-    assert pts == [0.0, 2.0, 5.0, 8.0]
-
-
-def test_karaoke_adds_every_word_start() -> None:
-    seg = _seg(
-        0.0, 3.0,
-        [
-            (0.0, 0.5, "a"),
-            (0.5, 1.0, "b"),
-            (1.0, 1.5, "c"),
-            (1.5, 2.0, "d"),
-            (2.0, 2.5, "e"),
-        ],
+def _seg(start: float, end: float, *words: tuple[float, str]) -> Segment:
+    stops = [w[0] for w in words[1:]] + [end]
+    return Segment(
+        start=start, end=end, text=" ".join(t for _, t in words),
+        words=[Word(start=s, end=e, text=t) for (s, t), e in zip(words, stops)],
     )
-    pts = compute_overlay_change_times([seg], Style(mode="karaoke"), duration=3.0)
-    # 0.0 (bracket + seg.start + word[0].start), 0.5, 1.0, 1.5, 2.0 (word[4].start + seg.start of another?), 2.5 (only if word.end — no, not tracked), 3.0 (seg.end + duration)
-    # Distinct: {0.0, 0.5, 1.0, 1.5, 2.0, 3.0}
-    assert pts == [0.0, 0.5, 1.0, 1.5, 2.0, 3.0]
-    assert len(pts) >= 6
 
 
-def test_word_mode_chunk_starts_only() -> None:
-    # 6 words, chunk=2 → chunk starts at w0, w2, w4 (indices 0, 2, 4)
-    seg = _seg(
-        0.0, 6.0,
-        [
-            (0.0, 1.0, "one"),
-            (1.0, 2.0, "two"),
-            (2.0, 3.0, "three"),
-            (3.0, 4.0, "four"),
-            (4.0, 5.0, "five"),
-            (5.0, 6.0, "six"),
-        ],
+def test_no_segments_is_empty_everywhere():
+    assert overlay_states([], Style(mode="phrase"), [0.0, 1.0]) == [None, None]
+
+
+def test_phrase_is_shown_up_to_its_end_and_gone_in_the_pause():
+    seg = Segment(start=1.0, end=2.0, text="hi", words=[])
+    # The end itself still shows the phrase; the pause right after must not.
+    states = overlay_states([seg], Style(mode="phrase"), [0.9, 1.0, 1.5, 2.0, 2.01, 3.0])
+    assert states == [None, "hi", "hi", "hi", None, None]
+
+
+def test_first_of_two_touching_or_overlapping_segments_wins():
+    a = Segment(start=0.0, end=2.0, text="a", words=[])
+    b = Segment(start=1.5, end=3.0, text="b", words=[])
+    assert overlay_states([a, b], Style(mode="phrase"), [1.0, 1.7, 2.0, 2.5]) == ["a", "a", "a", "b"]
+
+
+def test_karaoke_changes_with_every_word_and_every_chunk():
+    seg = _seg(0.0, 4.0, (0.5, "one"), (1.0, "two"), (2.0, "three"))
+    states = overlay_states(
+        [seg], Style(mode="karaoke", words_per_chunk=2), [0.0, 0.5, 0.9, 1.0, 2.0, 3.9],
     )
-    pts = compute_overlay_change_times(
-        [seg], Style(mode="word", words_per_chunk=2), duration=6.0
-    )
-    # Expected distinct points: 0.0 (bracket + seg.start + w0), 2.0 (w2), 4.0 (w4), 6.0 (seg.end + duration)
-    assert pts == [0.0, 2.0, 4.0, 6.0]
+    assert states == [
+        None,
+        (("one", "two"), 0), (("one", "two"), 0), (("one", "two"), 1),
+        (("three",), 0), (("three",), 0),
+    ]
 
 
-def test_overlapping_segments_merged_sorted_no_dupes() -> None:
-    a = _seg(0.0, 5.0)
-    b = _seg(3.0, 5.0)  # shares end boundary with a
-    c = _seg(7.5, 9.0)
-    pts = compute_overlay_change_times([a, b, c], Style(mode="phrase"), duration=10.0)
-    assert pts == sorted(set(pts))  # strictly sorted, unique
-    assert pts == [0.0, 3.0, 5.0, 7.5, 9.0, 10.0]
+def test_word_mode_ignores_words_inside_a_chunk():
+    seg = _seg(0.0, 4.0, (0.0, "one"), (1.0, "two."), (2.0, "three"))
+    states = overlay_states([seg], Style(mode="word", words_per_chunk=3), [0.0, 1.5, 2.0])
+    assert states == [("one", "two."), ("one", "two."), ("three",)]
 
 
-def test_points_rounded_to_3_decimals() -> None:
-    # Simulate whisper-style floats with >3-decimal precision.
-    seg = _seg(0.123456, 1.987654)
-    pts = compute_overlay_change_times([seg], Style(mode="phrase"), duration=2.7654321)
-    # All values should coincide with 3-decimal rounding.
-    for p in pts:
-        assert round(p, 3) == p
-    assert 0.123 in pts
-    assert 1.988 in pts
-    assert 2.765 in pts
+def test_segments_without_word_timings_get_evenly_spread_words():
+    seg = Segment(start=0.0, end=2.0, text="one two", words=[])
+    states = overlay_states([seg], Style(mode="karaoke", words_per_chunk=2), [0.0, 1.0])
+    assert states == [(("one", "two"), 0), (("one", "two"), 1)]
 
 
-def test_duration_zero_does_not_produce_negative() -> None:
-    pts = compute_overlay_change_times([], Style(mode="phrase"), duration=0.0)
-    assert pts == [0.0]
-
-
-def test_word_mode_sentence_break_adds_extra_chunk_start() -> None:
-    # 4 words, chunk_size=4 → without sentence break: 1 chunk at w0=0.0.
-    # "world." forces a break → second chunk starts at w2=2.0.
-    seg = _seg(
-        0.0, 4.0,
-        [
-            (0.0, 1.0, "Hello"),
-            (1.0, 2.0, "world."),
-            (2.0, 3.0, "Foo"),
-            (3.0, 4.0, "bar"),
-        ],
-    )
-    pts = compute_overlay_change_times(
-        [seg], Style(mode="word", words_per_chunk=4), duration=4.0
-    )
-    assert 2.0 in pts
-
-
-def test_word_mode_single_chunk_covers_all_words() -> None:
-    seg = _seg(
-        1.0, 5.0,
-        [(1.0, 2.0, "hello"), (2.0, 3.0, "world"), (3.0, 4.0, "foo"), (4.0, 5.0, "bar")],
-    )
-    pts = compute_overlay_change_times(
-        [seg], Style(mode="word", words_per_chunk=8), duration=6.0
-    )
-    # Only first chunk start (w0) + seg.start + seg.end + 0 + duration.
-    # 0.0, 1.0 (seg.start + w0.start), 5.0 (seg.end), 6.0
-    assert pts == [0.0, 1.0, 5.0, 6.0]
+def test_a_repeated_phrase_reuses_the_same_state():
+    loop = [Segment(start=s, end=s + 1.0, text="again", words=[]) for s in (0.0, 2.0)]
+    states = overlay_states(loop, Style(mode="phrase"), [0.5, 1.5, 2.5])
+    assert states[0] == states[2] and states[1] is None
