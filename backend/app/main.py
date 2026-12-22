@@ -46,7 +46,7 @@ from .models import (
     UpdateSegmentsRequest,
     Word,
 )
-from .transcribe import _get_fw_model, probe, transcribe, transcribe_stream
+from .transcribe import _get_fw_model, align_known_text, probe, transcribe, transcribe_stream
 from .presets import PRESETS, preset_project
 
 UPLOADS_DIR = Path(os.environ.get("UPLOADS_DIR", "/data/uploads"))
@@ -1369,10 +1369,13 @@ async def api_transcribe_extra(
     extra_audio_id: str = Form(...),
     language: str | None = Form(default="ru"),
     model: str | None = Form(default=None),
+    text: str | None = Form(default=None),
     job_id: str | None = Query(default=None),
     x_job_id: str | None = Header(default=None),
 ) -> dict:
-    """Run whisper on a previously uploaded extra audio track. Streams progress
+    """Run whisper on a previously uploaded extra audio track. When `text` says
+    what the track should contain, that text is timed directly and whisper only
+    runs if the recording does not follow it. Streams progress
     via the same WS channel as /api/transcribe (phases prefixed with
     `extra_*`), then returns the final segments. The result is NOT cached on
     disk — extra-audio transcripts are stored client-side in the project
@@ -1422,6 +1425,11 @@ async def api_transcribe_extra(
         return cancel_flag["v"]
 
     def worker() -> tuple[list[Segment], str | None]:
+        if text:
+            known = align_known_text(extra_path, text, language)
+            if known is not None:
+                on_segment(known, 0, 100)
+                return [known], language
         return transcribe_stream(
             extra_path,
             language=language,

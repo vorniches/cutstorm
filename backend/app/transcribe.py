@@ -7,6 +7,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from decimal import Decimal
+from difflib import SequenceMatcher
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, Optional
@@ -323,6 +324,100 @@ def _raw_transcribe_stream(
             },
             info,
         )
+
+
+# Known text: how closely the letters heard must follow the letters written, the
+# longest stretch that may differ, and how much speech may lie outside the
+# aligned words. Tuned on 244 short English voice-over takes, so that whatever
+# is accepted starts and ends where whisper hears it.
+_TEXT_MIN_RATIO = 0.8
+_TEXT_MAX_RUN = 7
+_TEXT_MAX_EDGE_SEC = 0.05
+# The whole recording goes through the model in one piece.
+_TEXT_MAX_DURATION_SEC = 30.0
+
+
+def align_known_text(audio_path: Path, text: str, language: Optional[str]) -> Optional[Segment]:
+    """Time a text that is known in advance without recognising it first.
+
+    The alignment model alone is an order of magnitude faster than whisper. It
+    also tells roughly which letters were said, so a reader who left the text
+    is noticed. Returns None then, and whenever the text cannot be aligned: the
+    caller transcribes as usual.
+    """
+    import time as _t
+
+    # A dash or other mark with no word in it rides on the word before it.
+    written: list[str] = []
+    for tok in text.split():
+        if any(c.isalnum() for c in tok) or not written:
+            written.append(tok)
+        else:
+            written[-1] += f" {tok}"
+    if not written or _skip_align() or language in (None, "auto") or language in _NO_SPACES:
+        return None
+    if probe(audio_path).duration > _TEXT_MAX_DURATION_SEC:
+        return None
+    t0 = _t.perf_counter()
+    try:
+        import whisperx
+
+        model, meta = _get_align_model(language)
+        audio = whisperx.load_audio(str(audio_path))
+        heard = _heard_letters(audio, model, meta)
+        said = "".join(w for tok in written for w in _spoken_forms(tok, language)).lower()
+        # A single token per written word; marks inside it are put back afterwards.
+        line = " ".join(tok.split()[0] for tok in written)
+        words = _align_one({"start": 0.0, "end": len(audio) / 16000, "text": line}, audio, model, meta, _device())
+    except Exception as exc:
+        log.warning("align_text.failed err=%s", exc)
+        return None
+    letters = "".join(c for c in said if c.isalpha() and c in meta["dictionary"])
+    if len(words) != len(written) or not _follows_text(letters, heard, words):
+        log.info("align_text.rejected heard=%r", "".join(c for c, _ in heard))
+        return None
+    for w, tok in zip(words, written):
+        w.text = tok
+    log.info("align_text.done words=%d elapsed=%.1fs", len(words), _t.perf_counter() - t0)
+    return Segment(start=words[0].start, end=words[-1].end, text=" ".join(written), words=words)
+
+
+def _heard_letters(audio, model, meta: dict) -> list[tuple[str, float]]:
+    """(letter, time) for the most likely letters in the audio, with no text given."""
+    import torch
+
+    wave = torch.from_numpy(audio)[None].to(_device())
+    with torch.inference_mode():
+        emission = model(wave)[0] if meta["type"] == "torchaudio" else model(wave).logits
+    best = emission[0].argmax(-1).tolist()
+    chars = {code: char for char, code in meta["dictionary"].items()}
+    step = len(audio) / 16000 / max(1, len(best))
+    return [
+        (chars[code], i * step)
+        for i, code in enumerate(best)
+        if chars.get(code, "").isalpha() and (i == 0 or best[i - 1] != code)
+    ]
+
+
+def _follows_text(letters: str, heard: list[tuple[str, float]], words: list[Word]) -> bool:
+    if not letters or not heard:
+        return False
+    # Speech before the first or after the last aligned word was not in the text.
+    if words[0].start - heard[0][1] > _TEXT_MAX_EDGE_SEC or heard[-1][1] - words[-1].end > _TEXT_MAX_EDGE_SEC:
+        return False
+    match = SequenceMatcher(None, letters, "".join(c for c, _ in heard), autojunk=False)
+    if match.ratio() < _TEXT_MIN_RATIO:
+        return False
+    # Longest stretch that differs; fewer than three equal letters inside it are chance.
+    run = 0
+    for tag, i1, i2, j1, j2 in match.get_opcodes():
+        if tag != "equal":
+            run += max(i2 - i1, j2 - j1)
+            if run > _TEXT_MAX_RUN:
+                return False
+        elif i2 - i1 >= 3:
+            run = 0
+    return True
 
 
 ProgressCb = Callable[[str, int], None]

@@ -39,6 +39,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Segments stream live into the UI as Whisper emits them
     - [x] Survives a page reload mid-transcribe
     - [x] Numbers written in digits are timed by how they are spoken, so "4,195,835" stays on screen as long as it is read
+    - [x] Known text is timed without recognising it first (API, experimental)
     - [x] CPU by default, CUDA supported
     - [ ] Speaker diarization
 - [x] **Edit the transcript**
@@ -131,6 +132,18 @@ Another program can hand Cut/Storm a finished cut and get a project back that is
 `tracks` has one entry per uploaded track, in order. `subtitles` names the track the subtitles come from (`"source"` for the video's own audio, `null` for none); they are transcribed from it, or taken as they are from an optional `segments` list (`[{start, end, text, words: [{start, end, text}]}]`). The answer carries `video_id` and `url`; `/?project=<video_id>` opens the project in the editor.
 
 `GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold, no watermark.
+
+### Timing a known text
+
+When the words of a recording are known, for example a voice-over read from a script, they can be timed without transcribing. Upload the recording to `POST /api/extra-audio` (form field `file`), then call `POST /api/transcribe-extra` with the form fields:
+
+- `extra_audio_id`: the id from the upload;
+- `language`: a language code such as `en` (`auto` always transcribes);
+- `text`: what the recording should say.
+
+The alignment model times the text and roughly checks that it was the text that was read. If the reader left it, or the recording is longer than 30 seconds, Whisper transcribes as usual. The answer has the same `segments` either way.
+
+This is experimental: the check is tuned on English takes by a single speaker, and a single short word swapped for another can go unnoticed.
 
 ## Configuration
 
