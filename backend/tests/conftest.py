@@ -13,6 +13,8 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SAMPLE_VIDEO = FIXTURES_DIR / "sample_5s.mp4"
 
 _TMP_ROOT = Path(tempfile.mkdtemp(prefix="cutstorm-test-"))
+# The app warms up its model on startup; without this the first run downloads large-v3.
+os.environ.setdefault("WHISPER_MODEL", "tiny")
 os.environ.setdefault("UPLOADS_DIR", str(_TMP_ROOT / "uploads"))
 os.environ.setdefault("OUTPUTS_DIR", str(_TMP_ROOT / "outputs"))
 os.environ.setdefault("MODELS_DIR", str(_TMP_ROOT / "models"))
