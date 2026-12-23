@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main as app_main
+from app import storage, routes_projects
 from app.main import app
 from app.models import Segment, Word
 
@@ -20,8 +20,8 @@ def fresh_uploads(tmp_path, monkeypatch):
     outputs = tmp_path / "outputs"
     uploads.mkdir()
     outputs.mkdir()
-    monkeypatch.setattr(app_main, "UPLOADS_DIR", uploads)
-    monkeypatch.setattr(app_main, "OUTPUTS_DIR", outputs)
+    monkeypatch.setattr(storage, "UPLOADS_DIR", uploads)
+    monkeypatch.setattr(storage, "OUTPUTS_DIR", outputs)
     return uploads
 
 
@@ -42,7 +42,7 @@ def fake_whisper(monkeypatch):
         words = [Word(start=0.2, end=0.5, text="Hello"), Word(start=0.6, end=0.9, text="world")]
         return [Segment(start=0.2, end=0.9, text="Hello world", words=words)], language or "en"
 
-    monkeypatch.setattr(app_main, "transcribe_stream", fake)
+    monkeypatch.setattr(routes_projects, "transcribe_stream", fake)
     return calls
 
 

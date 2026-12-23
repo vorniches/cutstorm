@@ -9,7 +9,7 @@ from app.main import app
 from app.models import Position, Size, Style
 
 
-def test_export_pushes_progress(sample_video: Path) -> None:
+def test_export_pushes_progress(sample_video: Path, overlay_page) -> None:
     client = TestClient(app)
     with client:
         data = sample_video.read_bytes()

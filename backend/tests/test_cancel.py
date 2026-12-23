@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main as app_main
+from app import storage, ingest
 from app.main import app
 
 
@@ -17,8 +16,8 @@ def fresh_uploads(tmp_path, monkeypatch):
     outputs = tmp_path / "outputs"
     uploads.mkdir()
     outputs.mkdir()
-    monkeypatch.setattr(app_main, "UPLOADS_DIR", uploads)
-    monkeypatch.setattr(app_main, "OUTPUTS_DIR", outputs)
+    monkeypatch.setattr(storage, "UPLOADS_DIR", uploads)
+    monkeypatch.setattr(storage, "OUTPUTS_DIR", outputs)
     return uploads
 
 
@@ -60,7 +59,7 @@ def test_cancel_interrupts_running_task(fresh_uploads, monkeypatch) -> None:
                 raise
         task = loop.create_task(coro())
         flag = {"v": False}
-        app_main._transcribe_tasks[video_id] = (task, flag)
+        ingest.transcribe_tasks[video_id] = (task, flag)
 
         client = TestClient(app)
         r = client.post(f"/api/transcribe/{video_id}/cancel")

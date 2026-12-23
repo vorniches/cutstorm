@@ -6,20 +6,20 @@ Replaces the old libass-based burn for the goal of preview = export parity.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import os
 import shlex
 import subprocess
 import tempfile
-import time
 from fractions import Fraction
 from pathlib import Path
-from typing import Callable, Hashable, Iterable, Optional
+from typing import Callable, Hashable, Optional
 
 from playwright.async_api import async_playwright
 
 from .canvas import hex_to_ffmpeg_color
 from .export_jobs import ExportJob
+from .ffmpeg_graph import audio_mix, loop_filters
 from .models import Canvas, Position, Segment, Size, Style
 from .overlay_timing import overlay_states
 from .video_codec import h264_args
@@ -32,7 +32,13 @@ ProgressCb = Callable[[int], None]
 RENDER_FPS = 60
 # Screenshots kept for reuse; a full-HD overlay PNG is tens of kilobytes.
 MAX_CACHED_SHOTS = 512
-RENDER_URL = "http://127.0.0.1:8000/?render=1"
+
+
+def render_page_url(server: tuple[str, int | None] | None = None) -> str:
+    """The page Chromium photographs the overlay from: this same server, on the
+    port the export request came in on, unless RENDER_URL says otherwise."""
+    port = (server[1] if server else None) or 8000
+    return os.environ.get("RENDER_URL") or f"http://127.0.0.1:{port}/?render=1"
 
 
 def _build_render_state(
@@ -72,6 +78,7 @@ async def _capture_frames(
     style: Style,
     on_frame: Callable[[bytes], None],
     on_progress: Optional[ProgressCb] = None,
+    render_url: str | None = None,
 ) -> int:
     """Drive headless Chromium, yield PNG bytes per frame via on_frame.
 
@@ -91,7 +98,7 @@ async def _capture_frames(
             device_scale_factor=1,
         )
         page = await context.new_page()
-        await page.goto(RENDER_URL, wait_until="networkidle")
+        await page.goto(render_url or render_page_url(), wait_until="networkidle")
         await page.evaluate(
             "(s) => { window.__setRenderState(s); }",
             state,
@@ -149,6 +156,7 @@ def _ffmpeg_cmd_video(
     extras: list[tuple[Path, float]] | None = None,
     source_has_audio: bool = True,
     loop_total_duration: float | None = None,
+    copy_audio: bool = True,
 ) -> list[str]:
     """Build ffmpeg for: source video → scale/crop + overlay PNG stream + audio.
 
@@ -163,112 +171,23 @@ def _ffmpeg_cmd_video(
     `total_duration * fps`).
     """
     extras = list(extras or [])
-    n_extras = len(extras)
+    pre = f"select='{select_expr}',setpts=N/FRAME_RATE/TB," if select_expr else ""
+    loop = loop_filters(trim_duration, loop_total_duration, fps)
+    fit = canvas_filter or f"scale={target_w}:{target_h}"
+    chain = f"[0:v]{pre}{fit}{',' + loop[0] if loop else ''}[bg]"
 
-    pre = ""
-    if select_expr:
-        pre = f"select='{select_expr}',setpts=N/FRAME_RATE/TB,"
-
-    loop_active = (
-        loop_total_duration is not None
-        and loop_total_duration > 0
-        and trim_duration is not None
-        and trim_duration > 0
-    )
-    if loop_active:
-        frames_in_clip = max(1, int(round(trim_duration * fps)) + 2)
-        loop_video_suffix = (
-            f",loop=loop=-1:size={frames_in_clip}:start=0"
-            f",trim=duration={loop_total_duration:.3f}"
-            f",setpts=N/FRAME_RATE/TB"
-        )
-        samples_in_clip = max(1, int(round(trim_duration * 48000)) + 1024)
-        loop_audio_suffix = (
-            f",aloop=loop=-1:size={samples_in_clip}:start=0"
-            f",atrim=duration={loop_total_duration:.3f}"
-            f",asetpts=N/SR/TB"
-        )
-    else:
-        loop_video_suffix = ""
-        loop_audio_suffix = ""
-
-    if canvas_filter:
-        chain = f"[0:v]{pre}{canvas_filter}{loop_video_suffix}[bg]"
-    else:
-        chain = f"[0:v]{pre}scale={target_w}:{target_h}{loop_video_suffix}[bg]"
-
-    # Branches that touch [0:a] must be gated on source_has_audio — otherwise
-    # ffmpeg blows up with "stream specifier ':a' matches no streams" on
-    # muted source videos (screen-recording etc).
-    needs_audio_encode = (
-        n_extras > 0
-        or (source_has_audio and abs(source_volume - 1.0) > 1e-3)
-        or (source_has_audio and select_expr is not None)
-        or (source_has_audio and loop_active)
+    # Inputs: 0 the source, 1 the overlay PNG stream, then the extras in order.
+    audio_chain, audio_args = audio_mix(
+        source=0 if source_has_audio else None,
+        source_volume=source_volume,
+        extras=extras,
+        first_extra=2,
+        select_expr=select_expr,
+        loop_audio=loop[1] if loop else None,
+        copy_ok=copy_audio,
     )
 
-    # Build per-stream chains. Inputs:
-    #   [0:v] — source video
-    #   [0:a] — source audio (optional, gated by source_has_audio)
-    #   [1:v] — image2pipe (overlay PNGs)
-    #   [2:a], [3:a], ... — extras in order
-    audio_lanes: list[str] = []  # filter chains; each ends in [a_X] label
-    audio_labels: list[str] = []  # labels emitted by the lanes for amix
-
-    if source_has_audio and needs_audio_encode:
-        if select_expr:
-            src_chain = (
-                f"[0:a]aselect='{select_expr}',asetpts=N/SR/TB"
-                f"{loop_audio_suffix},volume={source_volume:.3f},apad[a_src]"
-            )
-        elif loop_active:
-            src_chain = (
-                f"[0:a]{loop_audio_suffix.lstrip(',')}"
-                f",volume={source_volume:.3f},apad[a_src]"
-            )
-        else:
-            src_chain = f"[0:a]volume={source_volume:.3f},apad[a_src]"
-        audio_lanes.append(src_chain)
-        audio_labels.append("[a_src]")
-
-    for i, (_path, vol) in enumerate(extras):
-        idx = 2 + i  # input indexing: source=0, image2pipe=1, extras start at 2
-        label = f"[a_e{i}]"
-        # apad ensures every track outlives the encoder shortest-detect on
-        # any other input (so extra-audio < video doesn't end the output).
-        audio_lanes.append(f"[{idx}:a]volume={vol:.3f},apad{label}")
-        audio_labels.append(label)
-
-    if not audio_labels:
-        # No audio at all — silent output.
-        audio_chain = ""
-        audio_map = ["-an"]
-        acopy: list[str] = []
-    elif len(audio_labels) == 1:
-        # Only one source — rename to [a] without amix.
-        only = audio_lanes[0]
-        # Replace the trailing label with [a].
-        renamed = only.rsplit("[", 1)[0] + "[a]"
-        audio_chain = ";" + renamed
-        audio_map = ["-map", "[a]"]
-        acopy = ["-c:a", "aac", "-b:a", "192k"]
-    else:
-        amix_in = "".join(audio_labels)
-        audio_chain = (
-            ";" + ";".join(audio_lanes)
-            + f";{amix_in}amix=inputs={len(audio_labels)}:duration=longest:normalize=0[a]"
-        )
-        audio_map = ["-map", "[a]"]
-        acopy = ["-c:a", "aac", "-b:a", "192k"]
-
-    # Source-audio passthrough copy is only safe when nothing in the
-    # filter graph touches it.
-    if not needs_audio_encode and source_has_audio:
-        audio_chain = ""
-        audio_map = ["-map", "0:a?"]
-        acopy = ["-c:a", "copy"]
-
-    filter_complex = f"{chain};[bg][1:v]overlay=format=auto[v]{audio_chain}"
+    filter_complex = ";".join(filter(None, [chain, "[bg][1:v]overlay=format=auto[v]", audio_chain]))
 
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error"]
     if trim_in > 0.0:
@@ -286,15 +205,14 @@ def _ffmpeg_cmd_video(
         # capped at trim_duration. The rest also stay uncapped — they're
         # padded by `apad` so a short tail is fine; capping early would
         # truncate them prematurely under non-loop mode too.
-        if not loop_active and trim_duration is not None and trim_duration > 0.0:
+        if loop is None and trim_duration is not None and trim_duration > 0.0:
             cmd += ["-t", f"{trim_duration:.3f}"]
         cmd += ["-i", str(path)]
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]",
-        *audio_map,
         *h264_args(target_w, target_h, fps),
-        *acopy,
+        *audio_args,
         "-shortest",
         str(out),
     ]
@@ -327,32 +245,9 @@ def _ffmpeg_cmd_audio_only(
     ff_color = hex_to_ffmpeg_color(bg_color)
     color_input = f"color=c={ff_color}:s={target_w}x{target_h}:r={fps}:d={duration:.3f}"
 
-    if select_expr:
-        src_chain = (
-            f"[1:a]aselect='{select_expr}',asetpts=N/SR/TB,"
-            f"volume={source_volume:.3f},apad[a_src]"
-        )
-    else:
-        src_chain = f"[1:a]volume={source_volume:.3f},apad[a_src]"
-
-    audio_lanes = [src_chain]
-    audio_labels = ["[a_src]"]
-    for i, (_p, vol) in enumerate(extras):
-        idx = 3 + i  # extras start at input index 3 (after color/src/pipe)
-        label = f"[a_e{i}]"
-        audio_lanes.append(f"[{idx}:a]volume={vol:.3f},apad{label}")
-        audio_labels.append(label)
-
-    if len(audio_labels) == 1:
-        only = audio_lanes[0]
-        renamed = only.rsplit("[", 1)[0] + "[a]"
-        audio_chain = renamed
-    else:
-        amix_in = "".join(audio_labels)
-        audio_chain = (
-            ";".join(audio_lanes)
-            + f";{amix_in}amix=inputs={len(audio_labels)}:duration=longest:normalize=0[a]"
-        )
+    audio_chain, audio_args = audio_mix(
+        source=1, source_volume=source_volume, extras=extras, first_extra=3, select_expr=select_expr,
+    )
 
     filter_complex = f"[0:v][2:v]overlay=format=auto[v];{audio_chain}"
 
@@ -373,10 +268,8 @@ def _ffmpeg_cmd_audio_only(
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]",
-        "-map", "[a]",
         *h264_args(target_w, target_h, fps),
-        "-c:a", "aac",
-        "-b:a", "192k",
+        *audio_args,
         "-shortest",
         str(out),
     ]
@@ -406,10 +299,14 @@ def render_export(
     watermark: bool = False,
     source_has_audio: bool = True,
     loop_total_duration: float | None = None,
+    copy_audio: bool = True,
+    render_url: str | None = None,
     job: ExportJob | None = None,
 ) -> None:
     """Synchronous entry. Runs Playwright frame capture + ffmpeg pipe.
 
+    `copy_audio`: the source's sound may go into the mp4 as it is.
+    `render_url`: the overlay page, see `render_page_url`.
     `job` (optional) lets the export be cancelled: ffmpeg is tracked by it and
     the frame loop stops with `ExportCancelled` once it is cancelled.
 
@@ -443,6 +340,7 @@ def render_export(
             extras=extras,
             source_has_audio=source_has_audio,
             loop_total_duration=loop_total_duration,
+            copy_audio=copy_audio,
         )
     log.info("renderer.ffmpeg cmd=%s", shlex.join(cmd))
 
@@ -492,6 +390,7 @@ def render_export(
             style=style,
             on_frame=on_frame,
             on_progress=on_progress,
+            render_url=render_url,
         )
 
     err_tail = ""

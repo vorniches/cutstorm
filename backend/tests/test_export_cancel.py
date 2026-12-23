@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from app import export_jobs
-from app.main import _output_path
+from app.storage import output_path
 
 from tests.test_export_dispatch import VIDEO_ID, _clear_seed, _seed_video, client  # noqa: F401
 
@@ -52,7 +52,7 @@ def test_cancel_kills_the_running_render(client, monkeypatch):  # noqa: F811
         worker.join(10)
         assert not worker.is_alive()
         assert result["r"].status_code == 409
-        assert not _output_path(VIDEO_ID).exists()
+        assert not output_path(VIDEO_ID).exists()
         # Nothing is running any more.
         assert client.post(f"/api/export/{VIDEO_ID}/cancel").json()["cancelled"] is False
     finally:
@@ -72,8 +72,8 @@ def test_cancel_of_a_waiting_export_answers_at_once_and_keeps_the_old_file(clien
     blocker = export_jobs.ExportJob("someone-else").submit(lambda: release.wait(20))
     _clear_seed(VIDEO_ID)
     _seed_video(VIDEO_ID, 1280, 720)
-    _output_path(VIDEO_ID).parent.mkdir(parents=True, exist_ok=True)
-    _output_path(VIDEO_ID).write_bytes(b"earlier export")
+    output_path(VIDEO_ID).parent.mkdir(parents=True, exist_ok=True)
+    output_path(VIDEO_ID).write_bytes(b"earlier export")
     try:
         result: dict = {}
         worker = threading.Thread(target=lambda: result.update(r=client.post("/api/export", json=_body())))
@@ -85,7 +85,7 @@ def test_cancel_of_a_waiting_export_answers_at_once_and_keeps_the_old_file(clien
         worker.join(5)
         assert not worker.is_alive()
         assert result["r"].status_code == 409
-        assert _output_path(VIDEO_ID).read_bytes() == b"earlier export"
+        assert output_path(VIDEO_ID).read_bytes() == b"earlier export"
     finally:
         release.set()
         blocker.result(5)

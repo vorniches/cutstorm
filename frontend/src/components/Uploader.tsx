@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { cancelFetchUrl, fetchVideoFromUrl, uploadVideo, videoUrl } from "../api";
+import { cancelFetchUrl, fetchVideoFromUrl, uploadVideo, videoUrl, type TranscribeResult } from "../api";
 import { LANGUAGES, PINNED_LANGUAGES } from "../languages";
 import { newJobId, openProgressWs } from "../progress";
 import { useStore } from "../store";
@@ -16,6 +16,7 @@ export function Uploader() {
   const hasVideo = useStore((s) => !!s.videoUrl);
   const setBusy = useStore((s) => s.setBusy);
   const setUploaded = useStore((s) => s.setUploaded);
+  const loadProject = useStore((s) => s.loadProject);
   const setError = useStore((s) => s.setError);
   const setProgress = useStore((s) => s.setProgress);
   const generateSubs = useStore((s) => s.generateSubs);
@@ -31,6 +32,25 @@ export function Uploader() {
   const abortRef = useRef<AbortController | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
+  function openResult(result: TranscribeResult) {
+    const opened = { ...result, url: videoUrl(result.video_id) };
+    const pending = result.status === "pending";
+    if (result.project) {
+      // This video already has a project: go on with it instead of starting over.
+      loadProject(opened);
+      if (pending) setUseSubs(true);
+    } else {
+      setUploaded(opened);
+      // Sync editor-side "Show & export subtitles" toggle with the upload choice:
+      // if user said "no subs" at upload, the editor toggle must also start OFF.
+      setUseSubs(generateSubs);
+    }
+    // While whisper runs in the background, segments arrive over the WS, which
+    // also moves the progress bar.
+    setSubsStreaming(pending);
+    setProgress(pending ? "transcribe" : "done", pending ? 0 : 100);
+  }
+
   async function doUpload(file: File) {
     setBusy("uploading");
     setError(null);
@@ -39,12 +59,12 @@ export function Uploader() {
 
     const jobId = newJobId();
     setJobId(jobId);
-    const ws = await openProgressWs(jobId);
-    wsRef.current = ws;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
     try {
+      wsRef.current = await openProgressWs(jobId);
+      if (ctrl.signal.aborted) return;
       const result = await uploadVideo(file, {
         jobId,
         language,
@@ -53,19 +73,7 @@ export function Uploader() {
         signal: ctrl.signal,
         onUploadProgress: (pct) => setProgress("upload", pct),
       });
-      setUploaded({ ...result, url: videoUrl(result.video_id) });
-      // Sync editor-side "Show & export subtitles" toggle with the upload choice:
-      // if user said "no subs" at upload, the editor toggle must also start OFF.
-      setUseSubs(generateSubs);
-      // If we asked backend to generate subtitles AND it returned empty segments,
-      // the bg task is now running — expect streamed segments via WS. Hold the
-      // progress bar on "transcribe 0%"; WS events will bump it. Otherwise mark done.
-      if (generateSubs && result.segments.length === 0) {
-        setSubsStreaming(true);
-        setProgress("transcribe", 0);
-      } else {
-        setProgress("done", 100);
-      }
+      openResult(result);
     } catch (err) {
       if ((err as Error).name === "AbortError") {
         setError(null);
@@ -80,8 +88,8 @@ export function Uploader() {
       // can receive 'segment' events. The WS self-closes in progress.ts on
       // transcribe_done/cancelled/error. For the non-streaming path, close now.
       if (!useStore.getState().subsStreaming) {
+        wsRef.current?.close();
         wsRef.current = null;
-        ws.close();
       }
     }
   }
@@ -100,12 +108,12 @@ export function Uploader() {
 
     const jobId = newJobId();
     setJobId(jobId);
-    const ws = await openProgressWs(jobId);
-    wsRef.current = ws;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
     try {
+      wsRef.current = await openProgressWs(jobId);
+      if (ctrl.signal.aborted) return;
       const result = await fetchVideoFromUrl(url, {
         jobId,
         language,
@@ -113,14 +121,7 @@ export function Uploader() {
         generateSubs,
         signal: ctrl.signal,
       });
-      setUploaded({ ...result, url: videoUrl(result.video_id) });
-      setUseSubs(generateSubs);
-      if (generateSubs && result.segments.length === 0) {
-        setSubsStreaming(true);
-        setProgress("transcribe", 0);
-      } else {
-        setProgress("done", 100);
-      }
+      openResult(result);
     } catch (err) {
       if ((err as Error).name === "AbortError") {
         setError(null);
@@ -132,8 +133,8 @@ export function Uploader() {
     } finally {
       abortRef.current = null;
       if (!useStore.getState().subsStreaming) {
+        wsRef.current?.close();
         wsRef.current = null;
-        ws.close();
       }
     }
   }

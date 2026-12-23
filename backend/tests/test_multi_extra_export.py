@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import UPLOADS_DIR, _meta_path, _referenced_extra_ids, app
+from app.storage import UPLOADS_DIR, meta_path, referenced_extra_ids
+from app.main import app
 from app.simple_export import run_filter_only
 from app.transcribe import ProbeInfo
 
@@ -31,7 +32,7 @@ def _seed_video(video_id: str, duration: float = 5.0) -> Path:
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     p = UPLOADS_DIR / f"{video_id}.mp4"
     p.write_bytes(b"\x00" * 32)
-    _meta_path(video_id).write_text(json.dumps({
+    meta_path(video_id).write_text(json.dumps({
         "video_id": video_id,
         "duration": duration,
         "width": 1280,
@@ -49,7 +50,7 @@ def _cleanup(video_id: str, extra_ids: list[str]) -> None:
         p = UPLOADS_DIR / f"{video_id}.{ext}"
         if p.exists():
             p.unlink()
-    m = _meta_path(video_id)
+    m = meta_path(video_id)
     if m.exists():
         m.unlink()
     for eid in extra_ids:
@@ -76,7 +77,7 @@ def client(monkeypatch):
             return ProbeInfo(duration=12.0, width=0, height=0, is_audio_only=True)
         return ProbeInfo(duration=5.0, width=1280, height=720, is_audio_only=False)
 
-    monkeypatch.setattr("app.main.probe", fake_probe)
+    monkeypatch.setattr("app.routes_export.probe", fake_probe)
     yield TestClient(app)
 
 
@@ -253,7 +254,7 @@ def test_unknown_subtitle_track_falls_back_to_source(client, spies):
         _cleanup(VIDEO_ID, [EXTRA_A])
 
 
-# -------- _referenced_extra_ids reads BOTH forms --------
+# -------- referenced_extra_ids reads BOTH forms --------
 
 def test_referenced_extra_ids_reads_legacy_and_new(tmp_path, monkeypatch):
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -272,7 +273,7 @@ def test_referenced_extra_ids_reads_legacy_and_new(tmp_path, monkeypatch):
                 {"id": new_id_2, "volume": 0.5},
             ]}},
         }))
-        ids = _referenced_extra_ids()
+        ids = referenced_extra_ids()
         assert legacy_id in ids
         assert new_id_1 in ids
         assert new_id_2 in ids

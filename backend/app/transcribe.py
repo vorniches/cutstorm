@@ -26,6 +26,8 @@ class ProbeInfo:
     has_audio: bool = True
     # Steady frame rate of the video; None when it has none to follow.
     fps: Fraction | None = None
+    video_codec: str | None = None
+    audio_codec: str | None = None
 
 
 def probe(video: Path) -> ProbeInfo:
@@ -33,7 +35,7 @@ def probe(video: Path) -> ProbeInfo:
         [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "stream=codec_type,width,height,r_frame_rate,time_base:format=duration",
+            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,time_base:format=duration",
             "-of", "json",
             str(video),
         ],
@@ -50,7 +52,8 @@ def probe(video: Path) -> ProbeInfo:
     if vid is None:
         if aud is None:
             raise RuntimeError(f"no media streams in {video}")
-        return ProbeInfo(duration=duration, width=0, height=0, is_audio_only=True, has_audio=True)
+        return ProbeInfo(duration=duration, width=0, height=0, is_audio_only=True, has_audio=True,
+                         audio_codec=aud.get("codec_name"))
     return ProbeInfo(
         duration=duration,
         width=int(vid.get("width", 0)),
@@ -58,6 +61,8 @@ def probe(video: Path) -> ProbeInfo:
         is_audio_only=False,
         has_audio=aud is not None,
         fps=_steady_fps(vid),
+        video_codec=vid.get("codec_name"),
+        audio_codec=aud.get("codec_name") if aud else None,
     )
 
 
@@ -582,135 +587,5 @@ def transcribe_stream(
     log.info(
         "transcribe_stream.done segments=%d lang=%s elapsed=%.1fs",
         len(out), detected_lang, _t.perf_counter() - t0,
-    )
-    return (out, detected_lang)
-
-
-def transcribe(
-    video: Path,
-    language: Optional[str] = None,
-    model_name: Optional[str] = None,
-    on_progress: Optional[ProgressCb] = None,
-) -> tuple[list[tuple[float, float, str, list[Word]]], Optional[str]]:
-    """Transcribe with word-level timings. Returns (segments, detected_language)."""
-    import time as _t
-
-    duration = probe(video).duration
-    log.info(
-        "transcribe.start duration=%.2fs language_hint=%s model_hint=%s",
-        duration,
-        language,
-        model_name,
-    )
-    raw: list[dict] = []
-    info = None
-    t_asr = _t.perf_counter()
-    for seg, inf in _raw_transcribe_stream(video, language, model_name):
-        raw.append(seg)
-        info = inf
-        log.debug("asr.segment t=%.2f-%.2f text=%r", seg["start"], seg["end"], seg["text"][:80])
-        if on_progress and duration > 0:
-            pct = max(0, min(99, int(seg["end"] / duration * 100)))
-            on_progress("transcribe", pct)
-    log.info(
-        "asr.done segments=%d elapsed=%.1fs",
-        len(raw),
-        _t.perf_counter() - t_asr,
-    )
-
-    if on_progress:
-        on_progress("transcribe", 100)
-
-    detected_lang: Optional[str] = None
-    if language and language != "auto":
-        detected_lang = language
-    elif info is not None:
-        detected_lang = getattr(info, "language", None)
-    log.info("asr.language detected=%s (user_hint=%s)", detected_lang, language)
-
-    if not raw:
-        log.warning("asr.empty no segments produced — returning empty result")
-        return ([], detected_lang)
-
-    if _skip_align():
-        log.info("align.skipped WHISPERX_SKIP_ALIGN=1 — using synthesized word timings")
-        if on_progress:
-            on_progress("align", 100)
-        return (
-            [
-                (r["start"], r["end"], r["text"], _synthesize_words(r["text"], r["start"], r["end"]))
-                for r in raw
-            ],
-            detected_lang,
-        )
-    if not detected_lang:
-        log.warning("align.skipped no detected_lang — using synthesized word timings")
-        if on_progress:
-            on_progress("align", 100)
-        return (
-            [
-                (r["start"], r["end"], r["text"], _synthesize_words(r["text"], r["start"], r["end"]))
-                for r in raw
-            ],
-            detected_lang,
-        )
-
-    log.info("align.start lang=%s segments=%d", detected_lang, len(raw))
-    if on_progress:
-        on_progress("align", 0)
-    t_align = _t.perf_counter()
-
-    try:
-        import whisperx
-
-        align_model, meta = _get_align_model(detected_lang)
-        audio = whisperx.load_audio(str(video))
-        aligned = whisperx.align(
-            raw,
-            align_model,
-            meta,
-            audio,
-            device=_device(),
-            return_char_alignments=False,
-        )
-    except Exception as exc:  # pragma: no cover
-        log.warning("align.failed lang=%s err=%s — falling back to synthesized timings", detected_lang, exc)
-        if on_progress:
-            on_progress("align", 100)
-        return (
-            [
-                (r["start"], r["end"], r["text"], _synthesize_words(r["text"], r["start"], r["end"]))
-                for r in raw
-            ],
-            detected_lang,
-        )
-
-    if on_progress:
-        on_progress("align", 100)
-
-    out: list[tuple[float, float, str, list[Word]]] = []
-    total_words = 0
-    skipped_in_align = 0
-    for seg in aligned.get("segments", []):
-        seg_start = float(seg.get("start", 0.0))
-        seg_end = float(seg.get("end", seg_start))
-        seg_text = str(seg.get("text", "")).strip()
-        raw_words = seg.get("words", []) or []
-        skipped_in_align += sum(
-            1 for w in raw_words if w.get("start") is None or w.get("end") is None
-        )
-        words = _interpolate_word_timings(raw_words, seg_start, seg_end)
-        if not words:
-            words = _synthesize_words(seg_text, seg_start, seg_end)
-        total_words += len(words)
-        out.append((seg_start, seg_end, seg_text, words))
-    if skipped_in_align:
-        log.info("align.interpolated %d words had missing timings (filled in)", skipped_in_align)
-    log.info(
-        "align.done lang=%s segments=%d words=%d elapsed=%.1fs",
-        detected_lang,
-        len(out),
-        total_words,
-        _t.perf_counter() - t_align,
     )
     return (out, detected_lang)

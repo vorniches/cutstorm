@@ -3,7 +3,6 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from typing import Hashable, Optional, Sequence
 
-from .ass_builder import _words_or_synth
 from .models import Segment, Style, Word
 from .sentence_chunks import chunks_by_sentence
 
@@ -57,3 +56,17 @@ def _latest(words: Sequence[Word], t: float) -> Optional[int]:
             break
         active = i
     return active
+
+
+def _words_or_synth(seg: Segment) -> list[Word]:
+    if seg.words:
+        return seg.words
+    toks = seg.text.strip().split()
+    if not toks:
+        return []
+    total = max(seg.end - seg.start, 0.01)
+    step = total / len(toks)
+    return [
+        Word(start=seg.start + i * step, end=seg.start + (i + 1) * step, text=t)
+        for i, t in enumerate(toks)
+    ]

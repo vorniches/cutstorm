@@ -9,6 +9,7 @@ import {
   TranscriptSummary,
   videoUrl,
 } from "../api";
+import { flushAutosave } from "../autosave";
 import { useStore } from "../store";
 
 function fmtBytes(n: number): string {
@@ -79,6 +80,7 @@ export function Sidebar({ open, onClose }: Props) {
 
   async function load(item: TranscriptSummary) {
     try {
+      await flushAutosave();
       const data = await getTranscript(item.video_id);
       loadProject({
         video_id: data.video_id,
