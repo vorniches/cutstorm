@@ -99,7 +99,7 @@ The first build takes 10-20 minutes — it installs ffmpeg, fonts, Playwright Ch
 
 ### Without Docker
 
-You need Python 3.11, Node 20 and ffmpeg on `PATH`. Set up once from the repository root:
+You need Python 3.11, Node 20 and ffmpeg 7 or newer on `PATH` (6.1, which Ubuntu 24.04 ships, fails on exports that mix audio). Set up once from the repository root:
 
 ```bash
 python3.11 -m venv .venv
