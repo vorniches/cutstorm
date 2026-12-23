@@ -29,12 +29,16 @@ jobs:
       - name: Type-check and build the frontend
         working-directory: frontend
         run: npm ci && npm run build
+      - name: Install ffmpeg
+        timeout-minutes: 5
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install the backend
+        timeout-minutes: 10
         working-directory: backend
-        run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install --extra-index-url https://download.pytorch.org/whl/cpu -c requirements.lock -e ".[test]"
-          playwright install --with-deps chromium
+        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu -c requirements.lock -e ".[test]"
+      - name: Install Chromium
+        timeout-minutes: 5
+        run: playwright install --with-deps chromium
       - name: Backend tests
         working-directory: backend
         run: pytest
