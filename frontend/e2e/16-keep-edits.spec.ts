@@ -145,3 +145,31 @@ test("export without a progress connection reports it and can be retried", async
   await expect(page.getByTestId("error-toast")).toContainText("Lost connection");
   await expect(page.getByTestId("export-button")).toHaveText("Export");
 });
+
+test("splitting in the middle of a word keeps every word", async ({ page }) => {
+  await open(page, a, "text A");
+  const split = (at: number) => page.evaluate((t) => {
+    const store = (window as any).useStore;
+    const words = ["one", "two", "three"].map((w, i) => ({ start: i, end: i + 1, text: w }));
+    const segments = [{ start: 0, end: 3, text: "one two three", words }];
+    store.setState({ segments, segmentsSource: segments, currentTime: t });
+    store.getState().splitAtCurrent();
+    return store.getState().segments.map((s: any) => [s.start, s.end, s.text, s.words.at(0).start, s.words.at(-1).end]);
+  }, at);
+  expect(await split(1.3)).toEqual([[0, 1.3, "one", 0, 1], [1.3, 3, "two three", 1.3, 3]]);
+  expect(await split(1.7)).toEqual([[0, 1.7, "one two", 0, 1.7], [1.7, 3, "three", 2, 3]]);
+  expect(await split(0.2)).toEqual([[0, 3, "one two three", 0, 3]]); // nothing to the left yet
+});
+
+test("an extra track is transcribed in the language it is spoken in", async ({ page }) => {
+  await open(page, a, "text A");
+  let body = "";
+  await page.route("**/api/transcribe-extra?*", (route) => {
+    body = route.request().postData() ?? "";
+    return route.fulfill({ json: { extra_audio_id: "0123456789abcdef", duration: 1, language: "ru", segments: [] } });
+  });
+  await page.evaluate(() => (window as any).useStore.getState()
+    .addExtraTrack({ id: "0123456789abcdef", name: "voice", duration: 1, volume: 1 }));
+  await page.getByTestId("extra-transcribe-button-0123456789abcdef").click();
+  await expect.poll(() => body).toMatch(/name="language"\s+auto\s/);
+});

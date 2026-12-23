@@ -9,10 +9,11 @@ Used by GET /api/peaks/{id} to draw the waveform strips under the preview.
 """
 from __future__ import annotations
 
-import array
 import logging
 import subprocess
 from pathlib import Path
+
+import numpy as np
 
 log = logging.getLogger(__name__)
 
@@ -38,27 +39,12 @@ def compute_peaks(source: Path, bins: int) -> list[float]:
         raise RuntimeError(
             f"ffmpeg peaks exit={proc.returncode}: {proc.stderr.decode('utf-8', 'replace')[-300:]}"
         )
-    pcm = array.array("h")
-    pcm.frombytes(proc.stdout)
+    pcm = np.abs(np.frombuffer(proc.stdout, dtype="<i2").astype(np.int32))
     if len(pcm) == 0:
         return [0.0] * bins
-    n = len(pcm)
-    peaks: list[float] = []
-    for i in range(bins):
-        lo = n * i // bins
-        hi = n * (i + 1) // bins
-        if hi <= lo:
-            hi = lo + 1
-        hi = min(hi, n)
-        m = 0
-        for j in range(lo, hi):
-            v = pcm[j]
-            if v < 0:
-                v = -v
-            if v > m:
-                m = v
-        peaks.append(float(m))
-    mx = max(peaks) if peaks else 0.0
-    if mx <= 0:
+    # Each bin starts at its share of the samples and ends where the next one starts.
+    peaks = np.maximum.reduceat(pcm, len(pcm) * np.arange(bins, dtype=np.int64) // bins)
+    loudest = int(peaks.max())
+    if loudest == 0:
         return [0.0] * bins
-    return [p / mx for p in peaks]
+    return (peaks / loudest).tolist()

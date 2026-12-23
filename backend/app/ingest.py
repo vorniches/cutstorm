@@ -27,7 +27,7 @@ from .storage import (
     update_meta,
     video_path,
 )
-from .transcribe import probe, transcribe_stream
+from .transcribe import ProbeInfo, probe, transcribe_stream
 
 log = logging.getLogger("cutstorm")
 
@@ -209,7 +209,49 @@ async def _run_transcribe_stream(
     )
 
 
-def finalize_uploaded_media(
+def receive_upload(file: UploadFile, prefix: str) -> Path:
+    """Copy an upload into a temporary file in the uploads folder. Blocking."""
+    storage.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = storage.UPLOADS_DIR / f".incoming-{prefix}-{os.getpid()}-{id(file)}"
+    max_bytes = int(os.environ.get("MAX_UPLOAD_BYTES", str(MAX_UPLOAD_BYTES)))
+    written = 0
+    try:
+        with tmp.open("wb") as out:
+            while chunk := file.file.read(1 << 20):
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(status_code=413, detail=f"file exceeds {max_bytes} bytes")
+                out.write(chunk)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return tmp
+
+
+def _store_media(tmp_path: Path, ext: str, filename: str | None) -> tuple[str, Path, ProbeInfo]:
+    """Name the file after its content, unless it is here already, and probe it. Blocking."""
+    video_id = hash_file(tmp_path)
+    existing = find_media_file(video_id)
+    if existing is not None:
+        tmp_path.unlink(missing_ok=True)
+        final = existing
+    else:
+        final = video_path(video_id, ext)
+        tmp_path.rename(final)
+
+    try:
+        info = probe(final)
+    except Exception as exc:
+        log.warning("finalize.unreadable filename=%r err=%s", filename, exc)
+        if existing is None:
+            final.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail="This file is damaged or is not a video or audio file.")
+
+    _ensure_preview(video_id, final)
+    return video_id, final, info
+
+
+async def finalize_uploaded_media(
     tmp_path: Path,
     ext: str,
     filename: str | None,
@@ -230,24 +272,9 @@ def finalize_uploaded_media(
     `from_editor=False` is for projects created through the API: those start
     clean, and leave the transcriptions running in the editor alone.
     """
-    video_id = hash_file(tmp_path)
-    existing = find_media_file(video_id)
-    if existing is not None:
-        tmp_path.unlink(missing_ok=True)
-        final = existing
-    else:
-        final = video_path(video_id, ext)
-        tmp_path.rename(final)
-
-    try:
-        info = probe(final)
-    except Exception as exc:
-        log.warning("finalize.unreadable filename=%r err=%s", filename, exc)
-        if existing is None:
-            final.unlink(missing_ok=True)
-        raise HTTPException(status_code=422, detail="This file is damaged or is not a video or audio file.")
-
-    _ensure_preview(video_id, final)
+    # Hashing gigabytes takes a while: the server keeps answering meanwhile.
+    # There is no other await below, so the project changes in one go.
+    video_id, final, info = await asyncio.to_thread(_store_media, tmp_path, ext, filename)
 
     cache_key = json.dumps({"model": model, "language": language}, sort_keys=True)
     meta_file = meta_path(video_id)
@@ -335,7 +362,7 @@ def finalize_uploaded_media(
 
 def store_extra_audio(file: UploadFile) -> ExtraAudioResponse:
     """Write an uploaded audio file to uploads/extra_<hash>.<ext> (dedup by
-    content hash) and probe it."""
+    content hash) and probe it. Blocking."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="missing filename")
     ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
@@ -344,20 +371,7 @@ def store_extra_audio(file: UploadFile) -> ExtraAudioResponse:
             status_code=415,
             detail=f"unsupported audio type: .{ext} (allowed: {AUDIO_EXTS})",
         )
-    storage.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = storage.UPLOADS_DIR / f".incoming-extra-{os.getpid()}-{id(file)}"
-    max_bytes = int(os.environ.get("MAX_UPLOAD_BYTES", str(MAX_UPLOAD_BYTES)))
-    written = 0
-    try:
-        with tmp.open("wb") as out_f:
-            while chunk := file.file.read(1 << 20):
-                written += len(chunk)
-                if written > max_bytes:
-                    raise HTTPException(status_code=413, detail="file too large")
-                out_f.write(chunk)
-    except HTTPException:
-        tmp.unlink(missing_ok=True)
-        raise
+    tmp = receive_upload(file, "extra")
     extra_id = hash_file(tmp)
     final = storage.UPLOADS_DIR / f"extra_{extra_id}.{ext}"
     known = final.exists()

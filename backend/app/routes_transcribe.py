@@ -3,16 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
 
-from . import storage, ws
-from .ingest import finalize_uploaded_media, transcribe_tasks
+from . import ws
+from .ingest import finalize_uploaded_media, receive_upload, transcribe_tasks
 from .models import Segment, TranscribeResponse
 from .storage import (
     EXTRA_ID_RE,
-    MAX_UPLOAD_BYTES,
     ext_from_filename,
     find_extra_audio,
     update_meta,
@@ -42,27 +40,11 @@ async def api_transcribe(
     )
 
     ext = ext_from_filename(file.filename)
-    storage.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = storage.UPLOADS_DIR / f".incoming-{os.getpid()}-{id(file)}"
-    max_bytes = int(os.environ.get("MAX_UPLOAD_BYTES", str(MAX_UPLOAD_BYTES)))
-    written = 0
-    try:
-        with tmp.open("wb") as out:
-            while chunk := file.file.read(1 << 20):
-                written += len(chunk)
-                if written > max_bytes:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"file exceeds {max_bytes} bytes",
-                    )
-                out.write(chunk)
-    except HTTPException:
-        tmp.unlink(missing_ok=True)
-        raise
+    tmp = await asyncio.to_thread(receive_upload, file, "video")
     upload_bytes = tmp.stat().st_size
     log.info("transcribe.upload bytes=%d (%.1f MB)", upload_bytes, upload_bytes / 1024 / 1024)
 
-    return finalize_uploaded_media(
+    return await finalize_uploaded_media(
         tmp_path=tmp,
         ext=ext,
         filename=file.filename,
