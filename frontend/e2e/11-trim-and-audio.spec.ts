@@ -1,3 +1,4 @@
+import { forgetProject } from "./_helpers";
 import { test, expect } from "@playwright/test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,6 +93,7 @@ test("trim in=10 out=30 via UI → ffprobe exported duration ≈ 20s", async ({
   await page.goto("/");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
+  await forgetProject(page, IMG_4934);
   await page.getByTestId("file-input").setInputFiles(IMG_4934);
 
   // Wait for preview to mount; with generate_subs=true the SegmentList will
@@ -173,6 +175,7 @@ test("extra audio plays through WebAudio mix in preview", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
+  await forgetProject(page, IMG_4934);
   await page.getByTestId("file-input").setInputFiles(IMG_4934);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 60_000 });
 
@@ -224,6 +227,7 @@ test("extra audio upload → exported mp4 contains mixed audio", async ({
   await page.goto("/");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
+  await forgetProject(page, IMG_4934);
   await page.getByTestId("file-input").setInputFiles(IMG_4934);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 60_000 });
 

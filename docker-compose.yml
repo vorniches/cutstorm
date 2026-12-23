@@ -6,7 +6,8 @@ services:
       context: .
       target: runtime
     ports:
-      - "8000:8000"
+      # This machine only. BIND=0.0.0.0 opens it to the network; there is no login.
+      - "${BIND:-127.0.0.1}:8000:8000"
     volumes:
       - ./data:/data
     environment:

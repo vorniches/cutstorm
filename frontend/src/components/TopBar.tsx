@@ -49,9 +49,10 @@ export function TopBar({ onOpenSidebar }: TopBarProps) {
     setProgress("encode", 0);
 
     const jobId = newJobId();
-    const ws = await openProgressWs(jobId);
+    let ws: WebSocket | null = null;
 
     try {
+      ws = await openProgressWs(jobId);
       await exportVideo({
         videoId,
         segments: useSubs ? segments : [],
@@ -85,7 +86,7 @@ export function TopBar({ onOpenSidebar }: TopBarProps) {
     } finally {
       setBusy("idle");
       setCancelling(false);
-      ws.close();
+      ws?.close();
     }
   }
 

@@ -7,7 +7,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.main import UPLOADS_DIR, app
+from app.storage import UPLOADS_DIR
+from app.main import app
 
 
 def test_transcribe_extra_endpoint(sample_video: Path, monkeypatch) -> None:

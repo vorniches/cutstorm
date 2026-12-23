@@ -22,9 +22,9 @@ WORKDIR /app
 # Install Python deps in a layer that ONLY depends on pyproject.toml.
 # A stub `app/__init__.py` keeps setuptools happy without invalidating the
 # layer when real source code changes — the real app/ is copied below.
-COPY backend/pyproject.toml ./
+COPY backend/pyproject.toml backend/requirements.lock ./
 RUN mkdir -p app && touch app/__init__.py \
-    && pip install --no-cache-dir -e . \
+    && pip install --no-cache-dir -c requirements.lock -e . \
     && rm -rf app
 # Headless Chromium for the renderer pipeline. `--with-deps` installs libnss3
 # & friends via apt; chromium binary lands under /root/.cache/ms-playwright.
@@ -43,7 +43,7 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 # === test stage ===
 FROM runtime AS test
-RUN pip install --no-cache-dir -e ".[test]"
+RUN pip install --no-cache-dir -c requirements.lock -e ".[test]"
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nodejs npm && rm -rf /var/lib/apt/lists/*
 COPY frontend/package.json frontend/package-lock.json* /fe/

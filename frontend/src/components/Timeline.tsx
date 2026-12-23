@@ -278,6 +278,7 @@ function ExtraTrackRow({
   const decodedPeaks = useWaveform(peakKey, blobUrl);
 
   const setExtraTrack = useStore((s) => s.setExtraTrack);
+  const hydrateExtraTrack = useStore((s) => s.hydrateExtraTrack);
   const removeExtraTrack = useStore((s) => s.removeExtraTrack);
   const setExtraSegments = useStore((s) => s.setExtraSegments);
   const setSubtitleTrack = useStore((s) => s.setSubtitleTrack);
@@ -299,7 +300,7 @@ function ExtraTrackRow({
       .then((r) => (r.ok ? r.json() : null))
       .then((info) => {
         if (cancelled || !info) return;
-        setExtraTrack(track.id, {
+        hydrateExtraTrack(track.id, {
           duration: Number(info.duration) || 0,
           name: track.name ?? `extra.${info.ext ?? "audio"}`,
         });

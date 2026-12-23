@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 
-import { SAMPLE_5S } from "./_helpers";
+import { SAMPLE_5S, forgetProject } from "./_helpers";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.resolve(HERE, "output");
@@ -122,6 +122,7 @@ test("add two extras: both rows visible with own controls", async ({ page }) => 
   await page.reload();
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 120_000 });
 
@@ -154,6 +155,7 @@ test("removing a track also removes its subtitle tab", async ({ page }) => {
   await page.reload();
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 120_000 });
 
@@ -183,6 +185,7 @@ test("loop driver = first extra; export length matches it", async ({ page }) => 
   await page.reload();
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 120_000 });
 
@@ -240,6 +243,7 @@ test("removing first (driver) track with loop=ON disables loop", async ({ page }
   await page.reload();
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 120_000 });
 

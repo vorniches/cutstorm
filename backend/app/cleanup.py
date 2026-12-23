@@ -1,0 +1,159 @@
+"""Background removal of files nobody owns, and of transcriptions nobody runs."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+
+from . import storage
+from .ingest import transcribe_tasks
+from .storage import (
+    AUDIO_EXTS,
+    EXTRA_ID_RE,
+    VIDEO_ID_RE,
+    edit_meta,
+    existing_video_ids,
+    referenced_extra_ids,
+)
+
+log = logging.getLogger("cutstorm")
+
+
+def _sweep_stale_meta() -> dict:
+    """Mark any pending meta.json as stale when no bg task owns its video_id.
+    Called on startup (after a crash pending becomes stale) and periodically
+    during runtime (if a worker crashes mid-whisper)."""
+    n = 0
+    try:
+        for f in storage.UPLOADS_DIR.glob("*.json"):
+            try:
+                data = json.loads(f.read_text())
+            except Exception:
+                continue
+            if data.get("status") != "pending":
+                continue
+            vid = data.get("video_id")
+            entry = transcribe_tasks.get(vid) if vid else None
+            if entry is not None and not entry[0].done():
+                continue
+            edit_meta(f.stem, lambda d: d.update(status="stale"))
+            log.info("meta.sweep stale video_id=%s", vid)
+            n += 1
+    except Exception as exc:  # pragma: no cover
+        log.warning("meta.sweep failed: %s", exc)
+    return {"stale_marked": n}
+
+
+def sweep_orphans() -> dict:
+    """Remove artifacts on disk whose owning meta no longer exists.
+
+    Cleans thumbnails sprite sheets, output mp4s, ass subtitle files, URL
+    cache entries that point at missing videos, and extra-audio files not
+    referenced by any project. Also runs the pending→stale pass."""
+    counts = {"thumbs": 0, "outputs": 0, "ass": 0, "url_cache": 0, "extras": 0}
+    try:
+        owned = existing_video_ids()
+        owned_meta = {p.stem for p in storage.UPLOADS_DIR.glob("*.json") if VIDEO_ID_RE.match(p.stem)}
+
+        # outputs/ — thumbnails, mp4, ass with dead owners
+        for sprite in storage.OUTPUTS_DIR.glob("thumbs_*.jpg"):
+            # filename: thumbs_{video_id}_{count}_{width}.jpg
+            parts = sprite.stem.split("_")
+            if len(parts) >= 2 and not VIDEO_ID_RE.match(parts[1]):
+                continue
+            if len(parts) >= 2 and parts[1] not in owned_meta:
+                sprite.unlink()
+                counts["thumbs"] += 1
+        for mp4 in storage.OUTPUTS_DIR.glob("*.mp4"):
+            if VIDEO_ID_RE.match(mp4.stem) and mp4.stem not in owned_meta:
+                mp4.unlink()
+                counts["outputs"] += 1
+        for ass in storage.OUTPUTS_DIR.glob("*.ass"):
+            if VIDEO_ID_RE.match(ass.stem) and ass.stem not in owned_meta:
+                ass.unlink()
+                counts["ass"] += 1
+        for gif in storage.OUTPUTS_DIR.glob("*.gif"):
+            if VIDEO_ID_RE.match(gif.stem) and gif.stem not in owned_meta:
+                gif.unlink()
+                counts["outputs"] += 1
+
+        # uploads/url_cache/*.json
+        cache_dir = storage.UPLOADS_DIR / "url_cache"
+        if cache_dir.exists():
+            for entry in cache_dir.glob("*.json"):
+                try:
+                    d = json.loads(entry.read_text())
+                except Exception:
+                    entry.unlink(missing_ok=True)
+                    counts["url_cache"] += 1
+                    continue
+                vid = d.get("video_id")
+                if not vid or vid not in owned:
+                    entry.unlink(missing_ok=True)
+                    counts["url_cache"] += 1
+
+        # uploads/extra_*.{audio-ext} — drop unreferenced.
+        # IMPORTANT: skip files newer than EXTRA_GRACE_SEC. The frontend's
+        # autosave debounces project-state PUTs by ~500ms, and a server
+        # restart inside that window would otherwise wipe the extra track
+        # the user just uploaded (race observed during loop-mode rollout).
+        # 24h is plenty of headroom and still cleans up genuinely abandoned
+        # files on the next periodic sweep.
+        EXTRA_GRACE_SEC = 24 * 3600
+        now = time.time()
+        referenced = referenced_extra_ids()
+        for ext in AUDIO_EXTS:
+            for p in storage.UPLOADS_DIR.glob(f"extra_*.{ext}"):
+                stem = p.stem  # extra_{id}
+                if not stem.startswith("extra_"):
+                    continue
+                eid = stem[len("extra_"):]
+                if not EXTRA_ID_RE.match(eid):
+                    continue
+                if eid in referenced:
+                    continue
+                try:
+                    age = now - p.stat().st_mtime
+                except OSError:
+                    continue
+                if age < EXTRA_GRACE_SEC:
+                    log.info(
+                        "orphan_sweep.skip_recent_extra id=%s age=%.0fs",
+                        eid, age,
+                    )
+                    continue
+                p.unlink()
+                counts["extras"] += 1
+    except Exception as exc:  # pragma: no cover
+        log.warning("orphan_sweep failed: %s", exc)
+
+    # Also run the pending-stale pass.
+    stale = _sweep_stale_meta()
+    summary = {**counts, **stale}
+    log.info("orphan_sweep %s", summary)
+    return summary
+
+
+async def sweep_loop() -> None:
+    """Periodic background task. Runs sweep_orphans every hour plus a
+    faster pending-stale pass every 60s."""
+    while True:
+        try:
+            await asyncio.sleep(60)
+            _sweep_stale_meta()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pragma: no cover
+            log.warning("sweep_loop.stale iteration failed: %s", exc)
+
+
+async def orphan_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            sweep_orphans()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pragma: no cover
+            log.warning("sweep_loop.orphans iteration failed: %s", exc)

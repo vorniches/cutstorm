@@ -8,6 +8,8 @@ export function newJobId(): string {
 // detector in App.tsx reads this to decide whether whisper has gone silent.
 export const progressHeartbeat = { at: 0 };
 
+const CONNECT_TIMEOUT_MS = 10_000;
+
 export function openProgressWs(jobId: string): Promise<WebSocket> {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${window.location.host}/ws/progress/${jobId}`);
@@ -105,7 +107,16 @@ export function openProgressWs(jobId: string): Promise<WebSocket> {
     }
   };
   return new Promise((resolve, reject) => {
-    ws.onopen = () => resolve(ws);
-    ws.onerror = (e) => reject(e);
+    const fail = () => {
+      clearTimeout(timer);
+      ws.close();
+      reject(new Error("Lost connection to the server. Check that Cut/Storm is running and try again."));
+    };
+    const timer = setTimeout(fail, CONNECT_TIMEOUT_MS);
+    ws.onopen = () => {
+      clearTimeout(timer);
+      resolve(ws);
+    };
+    ws.onerror = fail;
   });
 }

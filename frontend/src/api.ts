@@ -299,28 +299,17 @@ export async function getTranscript(videoId: string): Promise<TranscribeResult> 
   return res.json();
 }
 
-export async function updateTranscript(
+/** Save edited parts of a project; what is left out stays as it is on the server. */
+export async function saveEdits(
   videoId: string,
-  segments: Segment[],
+  edits: { segments?: Segment[]; project?: ProjectStatePayload },
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/transcripts/${videoId}`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ segments }),
+    body: JSON.stringify(edits),
   });
-  if (!res.ok) throw new Error(`update failed: ${res.status}`);
-}
-
-export async function saveProjectState(
-  videoId: string,
-  project: ProjectStatePayload,
-): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/transcripts/${videoId}`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ project }),
-  });
-  if (!res.ok) throw new Error(`save project failed: ${res.status}`);
+  if (!res.ok) throw new Error(`save failed: ${res.status}`);
 }
 
 export type StorageInfo = {

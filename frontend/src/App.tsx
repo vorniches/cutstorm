@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getTranscript, videoUrl } from "./api";
+import { restoreUnsaved } from "./autosave";
 import { AudioPreview } from "./components/AudioPreview";
 import { ProgressBar } from "./components/ProgressBar";
 import { RenderPage } from "./components/RenderPage";
@@ -40,6 +41,7 @@ export function App() {
     if (projectId) {
       (async () => {
         try {
+          await restoreUnsaved();
           const data = await getTranscript(projectId);
           useStore.getState().loadProject({
             video_id: data.video_id,
@@ -60,12 +62,16 @@ export function App() {
       return;
     }
     const s = useStore.getState();
-    if (!s.videoId) return;
+    if (!s.videoId) {
+      void restoreUnsaved();
+      return;
+    }
     const { videoId } = s;
     let ws: WebSocket | null = null;
     (async () => {
       let meta;
       try {
+        await restoreUnsaved();
         meta = await getTranscript(videoId);
       } catch {
         // 404 → video was deleted outside this session. Leave the editor
@@ -108,7 +114,14 @@ export function App() {
         useStore.getState().setProgress("idle", 0);
         return;
       }
-      ws = await openProgressWs(jobId);
+      try {
+        ws = await openProgressWs(jobId);
+      } catch (err) {
+        useStore.getState().mergeSegments(meta.segments);
+        useStore.getState().setSubsStreaming(false);
+        useStore.getState().setError((err as Error).message);
+        return;
+      }
       useStore.getState().setJobId(jobId);
       useStore.getState().mergeSegments(meta.segments);
       useStore.getState().setProgress("transcribe", meta.percent ?? 0);

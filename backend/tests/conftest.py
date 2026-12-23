@@ -1,7 +1,10 @@
+import functools
+import http.server
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,7 @@ SAMPLE_VIDEO = FIXTURES_DIR / "sample_5s.mp4"
 _TMP_ROOT = Path(tempfile.mkdtemp(prefix="cutstorm-test-"))
 # The app warms up its model on startup; without this the first run downloads large-v3.
 os.environ.setdefault("WHISPER_MODEL", "tiny")
+os.environ.setdefault("ALLOWED_HOSTS", "testserver")  # what TestClient calls itself
 os.environ.setdefault("UPLOADS_DIR", str(_TMP_ROOT / "uploads"))
 os.environ.setdefault("OUTPUTS_DIR", str(_TMP_ROOT / "outputs"))
 os.environ.setdefault("MODELS_DIR", str(_TMP_ROOT / "models"))
@@ -42,3 +46,16 @@ def sample_video() -> Path:
     return SAMPLE_VIDEO
 
 
+@pytest.fixture
+def overlay_page(monkeypatch):
+    """Serves the built frontend, which the renderer opens to draw the subtitles."""
+    dist = ROOT.parent / "frontend" / "dist"
+    static = Path(os.environ.get("STATIC_DIR", dist))
+    if not (static / "index.html").exists():
+        pytest.skip("the frontend is not built")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(static))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("RENDER_URL", f"http://127.0.0.1:{server.server_port}/?render=1")
+    yield
+    server.shutdown()

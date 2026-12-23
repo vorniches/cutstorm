@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main as app_main
+from app import storage, ingest, cleanup, routes_media
 from app.main import app
 
 
@@ -16,10 +16,10 @@ def fresh_dirs(tmp_path, monkeypatch):
     outputs = tmp_path / "outputs"
     uploads.mkdir()
     outputs.mkdir()
-    monkeypatch.setattr(app_main, "UPLOADS_DIR", uploads)
-    monkeypatch.setattr(app_main, "OUTPUTS_DIR", outputs)
+    monkeypatch.setattr(storage, "UPLOADS_DIR", uploads)
+    monkeypatch.setattr(storage, "OUTPUTS_DIR", outputs)
     # reset peaks cache between tests
-    app_main._peaks_cache.clear()
+    routes_media.peaks_cache.clear()
     return uploads, outputs
 
 
@@ -79,15 +79,15 @@ def test_delete_clears_peaks_cache(fresh_dirs) -> None:
     video_id = "3333333333333333"
     _seed_project(uploads, video_id)
     # Pre-populate peaks cache for this video at two bin sizes.
-    app_main._peaks_cache[(f"v:{video_id}", 500)] = [0.1, 0.2]
-    app_main._peaks_cache[(f"v:{video_id}", 1000)] = [0.3]
-    app_main._peaks_cache[(f"v:other", 500)] = [0.9]
+    routes_media.peaks_cache[(f"v:{video_id}", 500)] = [0.1, 0.2]
+    routes_media.peaks_cache[(f"v:{video_id}", 1000)] = [0.3]
+    routes_media.peaks_cache[(f"v:other", 500)] = [0.9]
 
     client = TestClient(app)
     client.delete(f"/api/transcripts/{video_id}")
-    assert (f"v:{video_id}", 500) not in app_main._peaks_cache
-    assert (f"v:{video_id}", 1000) not in app_main._peaks_cache
-    assert (f"v:other", 500) in app_main._peaks_cache  # unrelated entry preserved
+    assert (f"v:{video_id}", 500) not in routes_media.peaks_cache
+    assert (f"v:{video_id}", 1000) not in routes_media.peaks_cache
+    assert (f"v:other", 500) in routes_media.peaks_cache  # unrelated entry preserved
 
 
 # ---------- Item 10: extra audio lifecycle ----------
@@ -133,7 +133,7 @@ def test_sweep_removes_orphan_thumbnail(fresh_dirs) -> None:
     orphan = outputs / "thumbs_deadbeef12345678_40_160.jpg"
     orphan.write_bytes(b"j")
 
-    counts = app_main._sweep_orphans()
+    counts = cleanup.sweep_orphans()
     assert not orphan.exists()
     assert counts["thumbs"] == 1
 
@@ -145,7 +145,7 @@ def test_sweep_keeps_active_thumbnail(fresh_dirs) -> None:
     active = outputs / f"thumbs_{video_id}_40_160.jpg"
     active.write_bytes(b"j")
 
-    app_main._sweep_orphans()
+    cleanup.sweep_orphans()
     assert active.exists()
 
 
@@ -156,7 +156,7 @@ def test_sweep_removes_orphan_url_cache(fresh_dirs) -> None:
     stray = cache_dir / "zzz.json"
     stray.write_text(json.dumps({"url": "https://x", "video_id": "deadbeefdeadbeef"}))
 
-    counts = app_main._sweep_orphans()
+    counts = cleanup.sweep_orphans()
     assert not stray.exists()
     assert counts["url_cache"] >= 1
 
@@ -173,7 +173,7 @@ def test_sweep_removes_unreferenced_extra_audio(fresh_dirs) -> None:
     old = time.time() - (25 * 3600)
     os.utime(stray, (old, old))
 
-    counts = app_main._sweep_orphans()
+    counts = cleanup.sweep_orphans()
     assert not stray.exists()
     assert counts["extras"] >= 1
 
@@ -184,7 +184,7 @@ def test_sweep_keeps_recent_unreferenced_extra_audio(fresh_dirs) -> None:
     uploads, _ = fresh_dirs
     fresh = uploads / "extra_0000222233334444.mp3"
     fresh.write_bytes(b"x")
-    counts = app_main._sweep_orphans()
+    counts = cleanup.sweep_orphans()
     assert fresh.exists()
     assert counts["extras"] == 0
 
@@ -200,9 +200,9 @@ def test_sweep_marks_orphaned_pending_stale(fresh_dirs) -> None:
     (uploads / f"{video_id}.mp4").write_bytes(b"")
 
     # No task registered for this video_id.
-    assert video_id not in app_main._transcribe_tasks
+    assert video_id not in ingest.transcribe_tasks
 
-    counts = app_main._sweep_stale_meta()
+    counts = cleanup._sweep_stale_meta()
     assert counts["stale_marked"] == 1
     assert json.loads(meta.read_text())["status"] == "stale"
 
@@ -224,12 +224,12 @@ def test_sweep_keeps_active_pending(fresh_dirs) -> None:
     async def noop() -> None:
         await asyncio.sleep(10)
     task = loop.create_task(noop())
-    app_main._transcribe_tasks[video_id] = (task, {"v": False})
+    ingest.transcribe_tasks[video_id] = (task, {"v": False})
     try:
-        app_main._sweep_stale_meta()
+        cleanup._sweep_stale_meta()
         assert json.loads(meta.read_text())["status"] == "pending"
     finally:
         task.cancel()
         loop.run_until_complete(asyncio.sleep(0))
-        app_main._transcribe_tasks.pop(video_id, None)
+        ingest.transcribe_tasks.pop(video_id, None)
         loop.close()

@@ -7,8 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app import main as app_main
-from app.main import _safe_external_url, app
+from app import storage, ingest, url_import
+from app.main import app
+from app.security import is_public_url
 from app.models import FetchUrlRequest
 
 
@@ -29,6 +30,12 @@ def test_request_accepts_http_url() -> None:
 # ---------- SSRF guard ----------
 
 
+@pytest.mark.parametrize("address,ok", [("10.0.0.5", False), ("93.184.216.34", True), ("198.18.0.7", True)])
+def test_ssrf_looks_at_the_address_behind_a_name(monkeypatch, address: str, ok: bool) -> None:
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", (address, 443))])
+    assert is_public_url("https://some-name.example/") is ok
+
+
 @pytest.mark.parametrize("url", [
     "file:///etc/passwd",
     "ftp://example.com/",
@@ -40,11 +47,19 @@ def test_request_accepts_http_url() -> None:
     "http://169.254.169.254/",
     "http://172.16.0.1",
     "http://172.31.255.255",
+    # Other spellings of this machine.
+    "http://127.0.0.2/",
+    "http://127.1/",
+    "http://2130706433/",
+    "http://localhost./",
+    "http://[::1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://[fd00::1]/",
     "",
     "not-a-url",
 ])
 def test_ssrf_rejects(url: str) -> None:
-    assert _safe_external_url(url) is False
+    assert is_public_url(url) is False
 
 
 @pytest.mark.parametrize("url", [
@@ -55,7 +70,7 @@ def test_ssrf_rejects(url: str) -> None:
     "http://172.32.0.1",  # 172.32.x.x is public
 ])
 def test_ssrf_accepts(url: str) -> None:
-    assert _safe_external_url(url) is True
+    assert is_public_url(url) is True
 
 
 # ---------- Endpoint (mocked yt-dlp) ----------
@@ -105,7 +120,7 @@ class _FakeYDL:
 def _install_fake_ydl(monkeypatch, **attrs) -> type[_FakeYDL]:
     Cls = type("_CfgFakeYDL", (_FakeYDL,), attrs)
     fake_mod = type("FakeYtDlp", (), {"YoutubeDL": Cls})
-    monkeypatch.setattr(app_main, "_yt_dlp", fake_mod)
+    monkeypatch.setattr(url_import, "_yt_dlp", fake_mod)
     return Cls
 
 
@@ -117,9 +132,9 @@ def fresh_uploads(tmp_path, monkeypatch):
     outputs = tmp_path / "outputs"
     uploads.mkdir()
     outputs.mkdir()
-    monkeypatch.setattr(app_main, "UPLOADS_DIR", uploads)
-    monkeypatch.setattr(app_main, "OUTPUTS_DIR", outputs)
-    monkeypatch.setattr(app_main, "MAX_FETCH_SEC", 900)
+    monkeypatch.setattr(storage, "UPLOADS_DIR", uploads)
+    monkeypatch.setattr(storage, "OUTPUTS_DIR", outputs)
+    monkeypatch.setattr(url_import, "MAX_FETCH_SEC", 900)
     return uploads
 
 
@@ -136,7 +151,7 @@ def _mute_bg_transcribe(monkeypatch) -> list[dict]:
         calls.append(kwargs)
         return _noop()
 
-    monkeypatch.setattr(app_main, "_run_transcribe_stream", fake_run)
+    monkeypatch.setattr(ingest, "_run_transcribe_stream", fake_run)
     return calls
 
 
@@ -215,7 +230,7 @@ def test_fetch_url_unsupported_source_maps_to_415(monkeypatch, fresh_uploads) ->
 
 def test_fetch_url_too_long(monkeypatch, fresh_uploads) -> None:
     _mute_bg_transcribe(monkeypatch)
-    monkeypatch.setattr(app_main, "MAX_FETCH_SEC", 60)
+    monkeypatch.setattr(url_import, "MAX_FETCH_SEC", 60)
     _install_fake_ydl(monkeypatch, duration=3600.0)
 
     client = TestClient(app)

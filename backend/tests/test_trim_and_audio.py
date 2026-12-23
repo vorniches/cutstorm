@@ -15,14 +15,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.main import (
-    UPLOADS_DIR,
-    _clip_segments_to_trim,
-    _find_extra_audio,
-    _meta_path,
-    app,
-)
-from app.models import AudioMix, ExportRequest, Segment, Trim, Word
+from app.storage import UPLOADS_DIR, find_extra_audio, meta_path
+from app.routes_export import _clip_segments_to_trim
+from app.main import app
+from app.models import AudioMix, Segment, Trim, Word
 from app.transcribe import ProbeInfo
 from fastapi.testclient import TestClient
 
@@ -158,7 +154,7 @@ def _seed(video_id: str, duration: float = 20.0) -> Path:
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     path = UPLOADS_DIR / f"{video_id}.mp4"
     path.write_bytes(b"\x00" * 32)
-    _meta_path(video_id).write_text(json.dumps({
+    meta_path(video_id).write_text(json.dumps({
         "video_id": video_id,
         "duration": duration,
         "width": 1280,
@@ -176,7 +172,7 @@ def _cleanup(video_id: str) -> None:
         p = UPLOADS_DIR / f"{video_id}.{ext}"
         if p.exists():
             p.unlink()
-    m = _meta_path(video_id)
+    m = meta_path(video_id)
     if m.exists():
         m.unlink()
 
@@ -188,7 +184,8 @@ def client(monkeypatch):
             return ProbeInfo(duration=10.0, width=0, height=0, is_audio_only=True)
         return ProbeInfo(duration=20.0, width=1280, height=720, is_audio_only=False)
 
-    monkeypatch.setattr("app.main.probe", fake_probe)
+    monkeypatch.setattr("app.routes_export.probe", fake_probe)
+    monkeypatch.setattr("app.ingest.probe", fake_probe)
     yield TestClient(app)
 
 
@@ -314,10 +311,10 @@ def test_trim_out_zero_interpreted_as_end(client, spies):
 
 
 def test_find_extra_audio_validates_id() -> None:
-    assert _find_extra_audio("not-hex") is None
-    assert _find_extra_audio("a" * 15) is None
+    assert find_extra_audio("not-hex") is None
+    assert find_extra_audio("a" * 15) is None
     # Valid-shape id but no file → None (not an error).
-    assert _find_extra_audio("f" * 16) is None
+    assert find_extra_audio("f" * 16) is None
 
 
 # ---------------- /api/extra-audio endpoint ----------------

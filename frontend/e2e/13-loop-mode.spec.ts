@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 
-import { SAMPLE_5S, uploadEnglish } from "./_helpers";
+import { SAMPLE_5S, uploadEnglish, forgetProject } from "./_helpers";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.resolve(HERE, "output");
@@ -92,6 +92,7 @@ test("loop toggle visible after upload, hint shows when no extra audio", async (
   // Disable subs to make the upload faster — we don't need transcripts here.
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 60_000 });
 
@@ -123,6 +124,7 @@ test("loop=ON + extra audio drives master clock, video stays inside trim slice",
   await page.reload();
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 60_000 });
 
@@ -207,6 +209,7 @@ test("loop export: 2s slice + 6s tone → output ≈ 6s", async ({ page }) => {
   await page.reload();
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 60_000 });
 
@@ -270,6 +273,7 @@ test("subtitle track switch: clicking Extra without segments stays disabled", as
   await page.reload();
   const subsToggle = page.getByTestId("generate-subs-toggle");
   if (await subsToggle.isChecked()) await subsToggle.click();
+  await forgetProject(page, SAMPLE_5S);
   await page.getByTestId("file-input").setInputFiles(SAMPLE_5S);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 60_000 });
 
@@ -299,6 +303,7 @@ test("GIF input: upload .gif → timeline appears, no transcript spawn", async (
   await page.reload();
   // Even with generateSubs=true the backend must auto-skip whisper for a
   // silent GIF — the upload should resolve quickly without segments.
+  await forgetProject(page, TINY_GIF);
   await page.getByTestId("file-input").setInputFiles(TINY_GIF);
   await expect(page.getByTestId("timeline")).toBeVisible({ timeout: 60_000 });
   // Source-track tab shows zero segments.

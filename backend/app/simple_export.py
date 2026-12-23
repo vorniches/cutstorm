@@ -3,8 +3,8 @@
 Three-way dispatch lives in `main.api_export`:
 
 - `run_stream_copy` — source as-is: `ffmpeg -c copy`. Near-instant, zero
-  re-encode. Chosen when canvas is a no-op, there's no trim, no overlay, and
-  the input is not audio-only.
+  re-encode. Chosen when canvas is a no-op, there's no trim, no overlay,
+  the input is not audio-only, and its codecs belong in an mp4.
 - `run_filter_only` — canvas and/or trim but no overlay text. Still
   re-encodes video, but skips Chromium entirely.
 - Full renderer lives in `renderer.render_export` (case C).
@@ -19,11 +19,17 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .export_jobs import ExportJob
+from .ffmpeg_graph import audio_mix, loop_filters
 from .video_codec import h264_args
 
 log = logging.getLogger(__name__)
 
 ProgressCb = Callable[[int], None]
+
+# What players and upload sites expect inside an .mp4; anything else (VP9, Opus,
+# PCM...) is encoded again. None: there is no such stream, or it is unknown.
+MP4_VIDEO = {"h264", "hevc", None}
+MP4_AUDIO = {"aac", "mp3", None}
 
 
 def run_stream_copy(
@@ -62,6 +68,7 @@ def run_filter_only(
     source_has_audio: bool = True,
     loop_total_duration: float | None = None,
     fps: Fraction | int = 30,
+    copy_audio: bool = True,
     job: ExportJob | None = None,
 ) -> None:
     """Case B: canvas transform and/or trim, but no subtitle overlay.
@@ -75,102 +82,39 @@ def run_filter_only(
         [N+1:v]         — watermark PNG (if enabled), N = len(extras)
     """
     extras = list(extras or [])
-    n_extras = len(extras)
     out.parent.mkdir(parents=True, exist_ok=True)
 
     pre = f"select='{select_expr}',setpts=N/FRAME_RATE/TB," if select_expr else ""
     chain_main = canvas_filter if canvas_filter else f"scale={target_w}:{target_h}"
 
-    loop_active = (
-        loop_total_duration is not None
-        and loop_total_duration > 0
-        and trim_duration is not None
-        and trim_duration > 0
-    )
-    loop_video_suffix = ""
-    loop_audio_suffix = ""
-    if loop_active:
-        frames_in_clip = max(1, int(round(trim_duration * fps)) + 2)
-        loop_video_suffix = (
-            f",loop=loop=-1:size={frames_in_clip}:start=0"
-            f",trim=duration={loop_total_duration:.3f}"
-            f",setpts=N/FRAME_RATE/TB"
-        )
-        samples_in_clip = max(1, int(round(trim_duration * 48000)) + 1024)
-        loop_audio_suffix = (
-            f",aloop=loop=-1:size={samples_in_clip}:start=0"
-            f",atrim=duration={loop_total_duration:.3f}"
-            f",asetpts=N/SR/TB"
-        )
+    loop = loop_filters(trim_duration, loop_total_duration, fps)
+    loop_video = f",{loop[0]}" if loop else ""
 
     has_watermark = watermark_path is not None and watermark_path.exists()
     if has_watermark:
         # Watermark is the LAST input, after all extras.
-        wm_input_idx = 1 + n_extras
+        wm_input_idx = 1 + len(extras)
         wm_w = max(1, int(target_w * 0.16))
         margin_x = max(1, int(target_w * 0.02))
         margin_y = max(1, int(target_h * 0.03))
         video_chain = (
-            f"[0:v]{pre}{chain_main}{loop_video_suffix}[vbase];"
+            f"[0:v]{pre}{chain_main}{loop_video}[vbase];"
             f"[{wm_input_idx}:v]scale={wm_w}:-1[wm];"
             f"[vbase][wm]overlay=W-w-{margin_x}:H-h-{margin_y}:shortest=1:repeatlast=0[v]"
         )
     else:
-        video_chain = f"[0:v]{pre}{chain_main}{loop_video_suffix}[v]"
+        video_chain = f"[0:v]{pre}{chain_main}{loop_video}[v]"
 
-    needs_audio_encode = (
-        n_extras > 0
-        or (source_has_audio and abs(source_volume - 1.0) > 1e-3)
-        or (source_has_audio and select_expr is not None)
-        or (source_has_audio and loop_active)
+    audio_chain, audio_args = audio_mix(
+        source=0 if source_has_audio else None,
+        source_volume=source_volume,
+        extras=extras,
+        first_extra=1,
+        select_expr=select_expr,
+        loop_audio=loop[1] if loop else None,
+        copy_ok=copy_audio,
     )
-
-    audio_lanes: list[str] = []
-    audio_labels: list[str] = []
-    if source_has_audio and needs_audio_encode:
-        if select_expr:
-            src_chain = (
-                f"[0:a]aselect='{select_expr}',asetpts=N/SR/TB"
-                f"{loop_audio_suffix},volume={source_volume:.3f},apad[a_src]"
-            )
-        elif loop_active:
-            src_chain = (
-                f"[0:a]{loop_audio_suffix.lstrip(',')}"
-                f",volume={source_volume:.3f},apad[a_src]"
-            )
-        else:
-            src_chain = f"[0:a]volume={source_volume:.3f},apad[a_src]"
-        audio_lanes.append(src_chain)
-        audio_labels.append("[a_src]")
-
-    for i, (_p, vol) in enumerate(extras):
-        idx = 1 + i  # extras start at input index 1 (after source)
-        label = f"[a_e{i}]"
-        audio_lanes.append(f"[{idx}:a]volume={vol:.3f},apad{label}")
-        audio_labels.append(label)
-
-    if not audio_labels:
-        audio_filter = ""
-        audio_map = ["-an"]
-    elif len(audio_labels) == 1:
-        only = audio_lanes[0]
-        renamed = only.rsplit("[", 1)[0] + "[a]"
-        audio_filter = ";" + renamed
-        audio_map = ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
-    else:
-        amix_in = "".join(audio_labels)
-        audio_filter = (
-            ";" + ";".join(audio_lanes)
-            + f";{amix_in}amix=inputs={len(audio_labels)}:duration=longest:normalize=0[a]"
-        )
-        audio_map = ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
-
-    if not needs_audio_encode and source_has_audio:
-        # Copy source audio stream through unchanged.
-        audio_filter = ""
-        audio_map = ["-map", "0:a?", "-c:a", "copy"]
-
-    filter_complex = video_chain + audio_filter
+    filter_complex = ";".join(filter(None, [video_chain, audio_chain]))
 
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error"]
     if trim_in > 0.0:
@@ -187,7 +131,7 @@ def run_filter_only(
         cmd += ["-loop", "1", "-i", str(watermark_path)]
     cmd += [
         "-filter_complex", filter_complex,
-        "-map", "[v]", *audio_map,
+        "-map", "[v]", *audio_args,
         *h264_args(target_w, target_h, fps),
     ]
     # -shortest keeps output bounded: the watermark loop / aloop chains

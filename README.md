@@ -103,7 +103,7 @@ You need Python 3.11, Node 20 and ffmpeg on `PATH`. Set up once from the reposit
 
 ```bash
 python3.11 -m venv .venv
-.venv/bin/pip install -e backend
+.venv/bin/pip install -c backend/requirements.lock -e backend
 .venv/bin/playwright install chromium
 scripts/run-native.sh
 ```
@@ -151,19 +151,21 @@ Environment variables (see `docker-compose.yml`):
 
 | Variable              | Default      | Meaning                                                         |
 | --------------------- | ------------ | --------------------------------------------------------------- |
-| `WHISPER_MODEL`       | `tiny`       | Default model. Overridden per-upload from the UI.               |
+| `WHISPER_MODEL`       | `large-v3`   | Default model. Overridden per-upload from the UI.               |
 | `WHISPER_COMPUTE`     | `int8`       | CTranslate2 compute type (`int8`, `int8_float16`, `float16`).   |
 | `WHISPER_DEVICE`      | `cpu`        | `cpu` or `cuda`. CUDA needs nvidia-container-toolkit on host.   |
 | `WHISPERX_SKIP_ALIGN` | `0`          | `1` skips wav2vec2 alignment (faster, coarser word timing).     |
 | `MAX_FETCH_SEC`       | `900`        | Max duration for URL import. Longer → 413.                       |
 | `MAX_UPLOAD_BYTES`    | `2147483648` | Max upload size (2 GB default).                                 |
+| `ALLOWED_HOSTS`       | empty        | Extra host names the app is opened under, comma-separated.      |
+| `BIND`                | `127.0.0.1`  | Address Docker publishes the port on.                           |
 
 Data layout:
 
 ```
 ./data/
 ├── uploads/    # source videos, H.264 previews of HEVC sources, per-video meta.json
-├── outputs/    # rendered MP4s + .ass files
+├── outputs/    # rendered MP4s and GIFs, timeline thumbnails
 └── models/     # cached Whisper + wav2vec2 weights
 ```
 
@@ -200,7 +202,7 @@ It pulls the base image, installs ffmpeg, downloads Playwright's Chromium (~200 
 Yes. Set `WHISPER_DEVICE=cuda` in `docker-compose.yml` and run `docker compose --gpus all up`. You need [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/) on the host.
 
 **Can I expose this on my LAN / internet?**
-You can, but there's no auth built in. Put a reverse proxy (Caddy, Traefik) with basic auth in front. Also add a rate limit on `/api/fetch-url` so randos can't use your machine as a free downloader.
+You can, but there's no auth built in, so by default Docker publishes it on this machine only. `BIND=0.0.0.0 docker compose up` opens it to the network. Put a reverse proxy (Caddy, Traefik) with basic auth in front, and list the host name you open it under in `ALLOWED_HOSTS` (plain IP addresses need no listing): requests under unknown names, or sent by pages of other sites, are refused. Also add a rate limit on `/api/fetch-url` so randos can't use your machine as a free downloader.
 
 ## Contributing
 

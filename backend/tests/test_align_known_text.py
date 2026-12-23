@@ -60,8 +60,8 @@ def _upload(client) -> str:
 ])
 def test_endpoint_falls_back_to_whisper(monkeypatch, known, whisper_runs):
     calls = []
-    monkeypatch.setattr("app.main.align_known_text", lambda *a: known)
-    monkeypatch.setattr("app.main.transcribe_stream", lambda *a, **k: (calls.append(1), ([], "en"))[1])
+    monkeypatch.setattr("app.routes_transcribe.align_known_text", lambda *a: known)
+    monkeypatch.setattr("app.routes_transcribe.transcribe_stream", lambda *a, **k: (calls.append(1), ([], "en"))[1])
     client = TestClient(app)
     r = client.post("/api/transcribe-extra", data={"extra_audio_id": _upload(client), "language": "en", "text": "hi"})
     assert r.status_code == 200

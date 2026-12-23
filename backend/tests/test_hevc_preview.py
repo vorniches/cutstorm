@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app import ingest
 from app import main
-from app.main import UPLOADS_DIR, _ensure_preview, _preview_path, _video_codec
+from app.storage import UPLOADS_DIR, preview_path
+from app.ingest import _ensure_preview, _video_codec
 
 VIDEO_ID = "c1c2c3d4e5f60718"
 
@@ -33,14 +35,14 @@ def _has_encoder(name: str) -> bool:
 def source():
     path = UPLOADS_DIR / f"{VIDEO_ID}.mp4"
     yield path
-    for p in (path, _preview_path(VIDEO_ID)):
+    for p in (path, preview_path(VIDEO_ID)):
         p.unlink(missing_ok=True)
 
 
 def _wait_for(path: Path, timeout: float = 30.0) -> bool:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
-        if path.exists() and VIDEO_ID not in main._preview_building:
+        if path.exists() and VIDEO_ID not in ingest._preview_building:
             return True
         time.sleep(0.1)
     return False
@@ -50,7 +52,7 @@ def _wait_for(path: Path, timeout: float = 30.0) -> bool:
 def test_hevc_upload_gets_h264_preview(source: Path) -> None:
     _encode(source, "libx265")
     _ensure_preview(VIDEO_ID, source)
-    preview = _preview_path(VIDEO_ID)
+    preview = preview_path(VIDEO_ID)
     assert _wait_for(preview)
     assert _video_codec(preview) == "h264"
     assert _video_codec(source) == "hevc"
@@ -64,5 +66,5 @@ def test_hevc_upload_gets_h264_preview(source: Path) -> None:
 def test_h264_upload_has_no_preview(source: Path) -> None:
     _encode(source, "libx264")
     _ensure_preview(VIDEO_ID, source)
-    assert not _preview_path(VIDEO_ID).exists()
-    assert VIDEO_ID not in main._preview_building
+    assert not preview_path(VIDEO_ID).exists()
+    assert VIDEO_ID not in ingest._preview_building

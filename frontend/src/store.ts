@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist, createJSONStorage } from "zustand/middleware";
+import { persist, createJSONStorage, type PersistStorage } from "zustand/middleware";
+import { shallow } from "zustand/shallow";
 import { temporal } from "zundo";
 
 export type Word = { start: number; end: number; text: string };
@@ -192,6 +193,8 @@ type Actions = {
   setSubtitleTrack: (track: SubtitleTrack) => void;
   /** Add a new extra track (append to the end of audio.extras). */
   addExtraTrack: (track: ExtraTrack) => void;
+  /** Fill in a track's name/duration read back from the server. Not an edit: undo skips it. */
+  hydrateExtraTrack: (id: string, patch: Partial<ExtraTrack>) => void;
   /** Patch a single track by id (e.g. update volume, name, duration). */
   setExtraTrack: (id: string, patch: Partial<ExtraTrack>) => void;
   /** Remove a track by id. Cleans up its segments and falls back to
@@ -256,9 +259,98 @@ export const defaultStyle: Style = {
   active_word_color: "#FFD400",
 };
 
+/** What undo/redo restores. */
+const undoable = (s: State) => ({
+  segments: s.segments,
+  segmentsSource: s.segmentsSource,
+  segmentsExtra: s.segmentsExtra,
+  subtitleTrack: s.subtitleTrack,
+  style: s.style,
+  position: s.position,
+  size: s.size,
+  trim: s.trim,
+  trimRange: s.trimRange,
+  audio: s.audio,
+  canvas: s.canvas,
+});
+type Undoable = ReturnType<typeof undoable>;
+
+/** What survives a page reload. Transient runtime state (busy, error, progress,
+ * currentTime) is left out so a refresh doesn't restore a half-finished upload
+ * spinner or a stale error toast. */
+const persisted = (s: State) => ({
+  ...undoable(s),
+  videoId: s.videoId,
+  videoUrl: s.videoUrl,
+  duration: s.duration,
+  videoW: s.videoW,
+  videoH: s.videoH,
+  isAudioOnly: s.isAudioOnly,
+  generateSubs: s.generateSubs,
+  useSubs: s.useSubs,
+  watermark: s.watermark,
+  subsStreaming: s.subsStreaming,
+  jobId: s.jobId,
+});
+
+/** localStorage, written only when something persisted really changed: the store
+ * also updates on every tick of the player, and each write is the whole project. */
+function changedOnlyStorage(): PersistStorage<unknown> | undefined {
+  const json = createJSONStorage<unknown>(() => localStorage);
+  if (!json) return undefined;
+  let last: unknown = null;
+  return {
+    ...json,
+    setItem: (name, value) => {
+      if (last && shallow(last, value.state)) return;
+      last = value.state;
+      return json.setItem(name, value);
+    },
+  };
+}
+
+/** Undo must not reach into the project that was open before. */
+function forgetHistory() {
+  useStore.temporal.getState().clear();
+}
+
+/** Apply a change that came from the server, not from the user: it is not an undo step. */
+function withoutHistory(change: () => void) {
+  const history = useStore.temporal.getState();
+  history.pause();
+  try {
+    change();
+  } finally {
+    history.resume();
+  }
+}
+
+/** Segments streamed in by a transcription also go into the undo steps taken
+ * while it ran; otherwise undoing an edit would drop everything transcribed since. */
+function receiveSegments(track: SubtitleTrack, change: () => void) {
+  withoutHistory(change);
+  const listOf = (s: Undoable) => (track === "source" ? s.segmentsSource : s.segmentsExtra[track] ?? []);
+  const all = listOf(useStore.getState());
+  const extend = (step: Partial<Undoable>): Partial<Undoable> => {
+    const s = step as Undoable;
+    const had = listOf(s);
+    if (had.length >= all.length || had.some((seg, i) => seg.start !== all[i].start)) return step;
+    const list = [...had, ...all.slice(had.length)];
+    return {
+      ...s,
+      ...(track === "source" ? { segmentsSource: list } : { segmentsExtra: { ...s.segmentsExtra, [track]: list } }),
+      segments: s.subtitleTrack === track ? list : s.segments,
+    };
+  };
+  useStore.temporal.setState((h) => ({
+    pastStates: h.pastStates.map(extend),
+    futureStates: h.futureStates.map(extend),
+  }));
+}
+
 export const useStore = create<State & Actions>()(
   temporal(
-    persist(
+    persist<State & Actions, [], [], unknown>(
       (set) => ({
       videoId: null,
       videoUrl: null,
@@ -298,7 +390,7 @@ export const useStore = create<State & Actions>()(
       watermark: true,
       subsStreaming: false,
       jobId: null,
-      setUploaded: (r) =>
+      setUploaded: (r) => {
         set((s) => {
           const isAudio = !!r.is_audio_only || (r.width === 0 && r.height === 0);
           return {
@@ -325,90 +417,95 @@ export const useStore = create<State & Actions>()(
               ? { ...s.canvas, preset: "9:16", bg_color: s.canvas.bg_color === "#000000" ? "#00B140" : s.canvas.bg_color }
               : s.canvas,
           };
-        }),
-      loadProject: (r) => set((s) => {
-        const isAudio = !!r.is_audio_only || (r.width === 0 && r.height === 0);
-        const p = r.project ?? null;
+        });
+        forgetHistory();
+      },
+      loadProject: (r) => {
+        set((s) => {
+          const isAudio = !!r.is_audio_only || (r.width === 0 && r.height === 0);
+          const p = r.project ?? null;
 
-        // Resolve audio.extras from new form (preferred) or legacy form
-        // (one-element fallback). Names/durations are best-effort —
-        // hydrated later from /api/extra-audio/{id}/info on mount.
-        let extras: ExtraTrack[] = [];
-        let sourceVolume = 1.0;
-        if (p?.audio) {
-          sourceVolume = p.audio.source_volume ?? 1.0;
-          if (Array.isArray(p.audio.extras) && p.audio.extras.length > 0) {
-            extras = p.audio.extras.map((e) => ({
-              id: e.id,
-              name: e.name ?? null,
-              duration: typeof e.duration === "number" ? e.duration : 0,
-              volume: typeof e.volume === "number" ? e.volume : 1.0,
-            }));
-          } else if (p.audio.extra_audio_id) {
-            extras = [{
-              id: p.audio.extra_audio_id,
-              name: null,
-              duration: 0,
-              volume: typeof p.audio.extra_volume === "number" ? p.audio.extra_volume : 1.0,
-            }];
+          // Resolve audio.extras from new form (preferred) or legacy form
+          // (one-element fallback). Names/durations are best-effort —
+          // hydrated later from /api/extra-audio/{id}/info on mount.
+          let extras: ExtraTrack[] = [];
+          let sourceVolume = 1.0;
+          if (p?.audio) {
+            sourceVolume = p.audio.source_volume ?? 1.0;
+            if (Array.isArray(p.audio.extras) && p.audio.extras.length > 0) {
+              extras = p.audio.extras.map((e) => ({
+                id: e.id,
+                name: e.name ?? null,
+                duration: typeof e.duration === "number" ? e.duration : 0,
+                volume: typeof e.volume === "number" ? e.volume : 1.0,
+              }));
+            } else if (p.audio.extra_audio_id) {
+              extras = [{
+                id: p.audio.extra_audio_id,
+                name: null,
+                duration: 0,
+                volume: typeof p.audio.extra_volume === "number" ? p.audio.extra_volume : 1.0,
+              }];
+            }
           }
-        }
 
-        // Resolve segmentsExtra (Record). Old projects stored a flat list
-        // for the single extra track; promote to {id: list}.
-        let segmentsExtra: Record<string, Segment[]> = {};
-        const rawExtraSegs = p?.extra_segments;
-        if (Array.isArray(rawExtraSegs)) {
-          if (extras.length > 0) {
-            segmentsExtra = { [extras[0].id]: rawExtraSegs };
+          // Resolve segmentsExtra (Record). Old projects stored a flat list
+          // for the single extra track; promote to {id: list}.
+          let segmentsExtra: Record<string, Segment[]> = {};
+          const rawExtraSegs = p?.extra_segments;
+          if (Array.isArray(rawExtraSegs)) {
+            if (extras.length > 0) {
+              segmentsExtra = { [extras[0].id]: rawExtraSegs };
+            }
+          } else if (rawExtraSegs && typeof rawExtraSegs === "object") {
+            segmentsExtra = rawExtraSegs as Record<string, Segment[]>;
           }
-        } else if (rawExtraSegs && typeof rawExtraSegs === "object") {
-          segmentsExtra = rawExtraSegs as Record<string, Segment[]>;
-        }
 
-        // Subtitle track: "source", or one of extras[].id. Legacy "extra"
-        // string maps to the first extra (if any), else "source".
-        let track: SubtitleTrack = p?.subtitle_track ?? "source";
-        if (track === "extra") {
-          track = extras.length > 0 ? extras[0].id : "source";
-        }
-        if (track !== "source" && !extras.find((e) => e.id === track)) {
-          track = "source";
-        }
+          // Subtitle track: "source", or one of extras[].id. Legacy "extra"
+          // string maps to the first extra (if any), else "source".
+          let track: SubtitleTrack = p?.subtitle_track ?? "source";
+          if (track === "extra") {
+            track = extras.length > 0 ? extras[0].id : "source";
+          }
+          if (track !== "source" && !extras.find((e) => e.id === track)) {
+            track = "source";
+          }
 
-        const activeSegs = track === "source"
-          ? r.segments
-          : segmentsExtra[track] ?? [];
+          const activeSegs = track === "source"
+            ? r.segments
+            : segmentsExtra[track] ?? [];
 
-        return {
-          videoId: r.video_id,
-          videoUrl: r.url,
-          duration: r.duration,
-          videoW: r.width,
-          videoH: r.height,
-          segments: activeSegs,
-          segmentsSource: r.segments,
-          segmentsExtra,
-          subtitleTrack: track,
-          extraSubsStreamingId: null,
-          busy: "idle",
-          error: null,
-          isAudioOnly: isAudio,
-          // Honour saved project state when present; fall back to current
-          // store defaults otherwise. Unlike setUploaded, do NOT reset trim
-          // and audio — that's the whole point of the history restore.
-          style: p?.style ?? s.style,
-          position: p?.position ?? s.position,
-          size: p?.size ?? s.size,
-          canvas: p?.canvas ?? s.canvas,
-          trimRange: p?.trim_range
-            ? { in_sec: p.trim_range.in_sec, out_sec: p.trim_range.out_sec, loop: !!p.trim_range.loop }
-            : { in_sec: 0, out_sec: 0, loop: false },
-          audio: { sourceVolume, extras },
-          useSubs: p?.use_subs ?? s.useSubs,
-          watermark: p?.watermark ?? s.watermark,
-        };
-      }),
+          return {
+            videoId: r.video_id,
+            videoUrl: r.url,
+            duration: r.duration,
+            videoW: r.width,
+            videoH: r.height,
+            segments: activeSegs,
+            segmentsSource: r.segments,
+            segmentsExtra,
+            subtitleTrack: track,
+            extraSubsStreamingId: null,
+            busy: "idle",
+            error: null,
+            isAudioOnly: isAudio,
+            // Honour saved project state when present; fall back to current
+            // store defaults otherwise. Unlike setUploaded, do NOT reset trim
+            // and audio — that's the whole point of the history restore.
+            style: p?.style ?? s.style,
+            position: p?.position ?? s.position,
+            size: p?.size ?? s.size,
+            canvas: p?.canvas ?? s.canvas,
+            trimRange: p?.trim_range
+              ? { in_sec: p.trim_range.in_sec, out_sec: p.trim_range.out_sec, loop: !!p.trim_range.loop }
+              : { in_sec: 0, out_sec: 0, loop: false },
+            audio: { sourceVolume, extras },
+            useSubs: p?.use_subs ?? s.useSubs,
+            watermark: p?.watermark ?? s.watermark,
+          };
+        });
+        forgetHistory();
+      },
       setStyle: (patch) => set((s) => ({ style: { ...s.style, ...patch } })),
       setPosition: (p) => set({ position: p }),
       setSize: (sz) => set({ size: sz }),
@@ -427,6 +524,7 @@ export const useStore = create<State & Actions>()(
         // UI tab is enabled the moment whisper streams the first segment.
         segmentsExtra: { ...s.segmentsExtra, [track.id]: s.segmentsExtra[track.id] ?? [] },
       })),
+      hydrateExtraTrack: (id, patch) => withoutHistory(() => useStore.getState().setExtraTrack(id, patch)),
       setExtraTrack: (id, patch) => set((s) => ({
         audio: {
           ...s.audio,
@@ -470,7 +568,7 @@ export const useStore = create<State & Actions>()(
         };
       }),
       setExtraSubsStreamingId: (id) => set({ extraSubsStreamingId: id }),
-      appendExtraSegment: (id, seg, index) => set((s) => {
+      appendExtraSegment: (id, seg, index) => receiveSegments(id, () => set((s) => {
         const prev = s.segmentsExtra[id] ?? [];
         const next = [...prev];
         next[index] = seg;
@@ -484,8 +582,8 @@ export const useStore = create<State & Actions>()(
           segmentsExtra: nextMap,
           segments: s.subtitleTrack === id ? next : s.segments,
         };
-      }),
-      mergeExtraSegments: (id, incoming) => set((s) => {
+      })),
+      mergeExtraSegments: (id, incoming) => receiveSegments(id, () => set((s) => {
         const prev = s.segmentsExtra[id] ?? [];
         const next = [...prev];
         incoming.forEach((seg, i) => {
@@ -498,7 +596,7 @@ export const useStore = create<State & Actions>()(
           segmentsExtra: nextMap,
           segments: s.subtitleTrack === id ? next : s.segments,
         };
-      }),
+      })),
       updateSegment: (i, patch) =>
         set((s) => {
           const next = s.segments.map((seg, idx) => {
@@ -551,7 +649,7 @@ export const useStore = create<State & Actions>()(
       setWatermark: (v) => set({ watermark: v }),
       setSubsStreaming: (v) => set({ subsStreaming: v }),
       setJobId: (id) => set({ jobId: id }),
-      mergeSegments: (serverSegs) => set((s) => {
+      mergeSegments: (serverSegs) => receiveSegments("source", () => set((s) => {
         // Merge server snapshot into the SOURCE transcript without truncating.
         // Source segments are filled by the upload-time whisper pass; the
         // extra-track transcript has its own merge path via setExtraSegments.
@@ -564,7 +662,7 @@ export const useStore = create<State & Actions>()(
         return s.subtitleTrack === "source"
           ? { segments: next, segmentsSource: next }
           : { segmentsSource: next };
-      }),
+      })),
       newProject: async () => {
         // Best-effort server-side cancellation of any in-flight whisper for
         // the current video, then reset the frontend. We never block the
@@ -576,7 +674,7 @@ export const useStore = create<State & Actions>()(
         }
         useStore.getState().reset();
       },
-      appendSegment: (seg, index) => set((s) => {
+      appendSegment: (seg, index) => receiveSegments("source", () => set((s) => {
         const next = [...s.segmentsSource];
         next[index] = seg;
         // If the backend emitted indices out of order somehow, fill any gaps
@@ -589,7 +687,7 @@ export const useStore = create<State & Actions>()(
         return s.subtitleTrack === "source"
           ? { segments: next, segmentsSource: next }
           : { segmentsSource: next };
-      }),
+      })),
       setCustomCrop: (patch) => set((s) => {
         const next = { ...s.canvas.custom, ...patch };
         // Clamp so x+w <= 100, y+h <= 100 — UI may race faster than backend validator.
@@ -654,7 +752,7 @@ export const useStore = create<State & Actions>()(
             segmentsExtra: { ...s.segmentsExtra, [s.subtitleTrack]: next },
           };
         }),
-      reset: () =>
+      reset: () => {
         set({
           videoId: null,
           videoUrl: null,
@@ -677,38 +775,14 @@ export const useStore = create<State & Actions>()(
           watermark: true,
           trimRange: { in_sec: 0, out_sec: 0, loop: false },
           audio: { sourceVolume: 1.0, extras: [] },
-        }),
+        });
+        forgetHistory();
+      },
     }),
     {
       name: "cutstorm-state",
-      storage: createJSONStorage(() => localStorage),
-      // Only persist the project state. Skip transient runtime state
-      // (busy, error, progress, currentTime) so a refresh doesn't restore
-      // a half-finished upload spinner or stale error toast.
-      partialize: (s) => ({
-        videoId: s.videoId,
-        videoUrl: s.videoUrl,
-        duration: s.duration,
-        videoW: s.videoW,
-        videoH: s.videoH,
-        segments: s.segments,
-        segmentsSource: s.segmentsSource,
-        segmentsExtra: s.segmentsExtra,
-        subtitleTrack: s.subtitleTrack,
-        style: s.style,
-        position: s.position,
-        size: s.size,
-        trim: s.trim,
-        trimRange: s.trimRange,
-        audio: s.audio,
-        canvas: s.canvas,
-        isAudioOnly: s.isAudioOnly,
-        generateSubs: s.generateSubs,
-        useSubs: s.useSubs,
-        watermark: s.watermark,
-        subsStreaming: s.subsStreaming,
-        jobId: s.jobId,
-      }),
+      storage: changedOnlyStorage(),
+      partialize: persisted,
         version: 9,
         // Historical fields migrate forward:
         //   v1→v2: `canvas` gained mode/crop_anchor/custom (Feature 1).
@@ -831,19 +905,9 @@ export const useStore = create<State & Actions>()(
       },
     ),
     {
-      partialize: (s) => ({
-        segments: s.segments,
-        segmentsSource: s.segmentsSource,
-        segmentsExtra: s.segmentsExtra,
-        subtitleTrack: s.subtitleTrack,
-        style: s.style,
-        position: s.position,
-        size: s.size,
-        trim: s.trim,
-        trimRange: s.trimRange,
-        audio: s.audio,
-        canvas: s.canvas,
-      }),
+      partialize: undoable,
+      // Player ticks, progress and the like are not steps to undo.
+      equality: (a, b) => shallow(a, b),
       limit: 50,
     },
   ),

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app, _meta_path, _video_path, UPLOADS_DIR
+from app.main import app
+from app.storage import UPLOADS_DIR, meta_path
 from app.transcribe import ProbeInfo
 
 
@@ -31,7 +31,7 @@ def _seed_video(video_id: str, width: int, height: int, duration: float = 5.0,
         "is_audio_only": is_audio_only,
         "_cache_key": "__dispatch__",
     }
-    _meta_path(video_id).write_text(json.dumps(meta))
+    meta_path(video_id).write_text(json.dumps(meta))
     return path
 
 
@@ -40,7 +40,7 @@ def _clear_seed(video_id: str) -> None:
         p = UPLOADS_DIR / f"{video_id}.{ext}"
         if p.exists():
             p.unlink()
-    meta = _meta_path(video_id)
+    meta = meta_path(video_id)
     if meta.exists():
         meta.unlink()
 
@@ -55,7 +55,7 @@ def client(monkeypatch):
         return ProbeInfo(duration=5.0, width=1280, height=720, is_audio_only=False)
 
     # Patch probe everywhere it's imported.
-    monkeypatch.setattr("app.main.probe", fake_probe)
+    monkeypatch.setattr("app.routes_export.probe", fake_probe)
     yield TestClient(app)
 
 
