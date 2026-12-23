@@ -719,8 +719,13 @@ export const useStore = create<State & Actions>()(
           const idx = s.segments.findIndex((seg) => t > seg.start && t < seg.end);
           if (idx < 0) return {};
           const seg = s.segments[idx];
-          const leftWords = seg.words?.filter((w) => w.end <= t) ?? [];
-          const rightWords = seg.words?.filter((w) => w.start >= t) ?? [];
+          // A word under the playhead goes whole to the side that has more of it.
+          const isLeft = (w: Word) => (w.start + w.end) / 2 <= t;
+          const words = seg.words ?? [];
+          const leftWords = words.filter(isLeft).map((w) => ({ ...w, end: Math.min(w.end, t) }));
+          const rightWords = words.filter((w) => !isLeft(w)).map((w) => ({ ...w, start: Math.max(w.start, t) }));
+          // All the words are on one side: there is nothing to split.
+          if (words.length && (!leftWords.length || !rightWords.length)) return {};
           const leftText = leftWords.length
             ? leftWords.map((w) => w.text).join(" ")
             : seg.text;

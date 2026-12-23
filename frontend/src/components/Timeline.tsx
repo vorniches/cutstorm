@@ -328,7 +328,7 @@ function ExtraTrackRow({
     let ws: WebSocket | null = null;
     try {
       ws = await openProgressWs(jobId);
-      const res = await transcribeExtra(track.id, { language: "en", jobId });
+      const res = await transcribeExtra(track.id, { language: "auto", jobId });
       if (Array.isArray(res.segments) && res.segments.length > 0) {
         useStore.getState().mergeExtraSegments(track.id, res.segments);
       }

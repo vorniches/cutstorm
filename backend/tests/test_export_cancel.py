@@ -90,3 +90,40 @@ def test_cancel_of_a_waiting_export_answers_at_once_and_keeps_the_old_file(clien
         release.set()
         blocker.result(5)
         _clear_seed(VIDEO_ID)
+
+
+def test_cancel_stops_the_gif_conversion_and_keeps_the_old_gif(client, monkeypatch):  # noqa: F811
+    from app.storage import gif_output_path
+
+    converting = threading.Event()
+    real_popen = subprocess.Popen
+
+    def slow_ffmpeg(cmd, **kwargs):
+        if str(cmd[-1]).endswith(".part.gif"):
+            Path(cmd[-1]).write_bytes(b"partial")
+            cmd = [sys.executable, "-c", "import time; time.sleep(60)"]
+            converting.set()
+        return real_popen(cmd, **kwargs)
+
+    monkeypatch.setattr("app.simple_export.run_stream_copy", lambda *, out, **_: Path(out).write_bytes(b"mp4"))
+    monkeypatch.setattr("app.routes_export.subprocess.Popen", slow_ffmpeg)
+    _clear_seed(VIDEO_ID)
+    _seed_video(VIDEO_ID, 1280, 720)
+    gif = gif_output_path(VIDEO_ID)
+    gif.parent.mkdir(parents=True, exist_ok=True)
+    gif.write_bytes(b"earlier gif")
+    try:
+        result: dict = {}
+        worker = threading.Thread(
+            target=lambda: result.update(r=client.post("/api/export", json={**_body(), "format": "gif"})))
+        worker.start()
+        assert converting.wait(10)
+        assert client.post(f"/api/export/{VIDEO_ID}/cancel").json()["cancelled"] is True
+        worker.join(10)
+        assert not worker.is_alive()
+        assert result["r"].status_code == 409
+        assert gif.read_bytes() == b"earlier gif"
+        assert not list(gif.parent.glob("*.part.gif"))
+    finally:
+        gif.unlink(missing_ok=True)
+        _clear_seed(VIDEO_ID)

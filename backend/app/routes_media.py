@@ -83,7 +83,7 @@ async def api_extra_audio(
     file: UploadFile = File(...),
 ) -> ExtraAudioResponse:
     """Upload an extra audio track for the mix. Video files rejected."""
-    return store_extra_audio(file)
+    return await asyncio.to_thread(store_extra_audio, file)
 
 
 peaks_cache: dict[tuple[str, int], list[float]] = {}

@@ -4,14 +4,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from . import storage
 from .cleanup import sweep_orphans
-from .ingest import finalize_uploaded_media, store_extra_audio, transcribe_tasks
+from .ingest import finalize_uploaded_media, receive_upload, store_extra_audio, transcribe_tasks
 from .models import (
     ProjectManifest,
     Segment,
@@ -282,19 +281,15 @@ async def api_create_project(
     ext = ext_from_filename(video.filename)
     if ext not in VIDEO_EXTS:
         raise HTTPException(status_code=415, detail=f"unsupported video type: .{ext}")
-    storage.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = storage.UPLOADS_DIR / f".incoming-project-{os.getpid()}-{id(video)}"
-    with tmp.open("wb") as out:
-        while chunk := video.file.read(1 << 20):
-            out.write(chunk)
-    base = finalize_uploaded_media(
+    tmp = await asyncio.to_thread(receive_upload, video, "project")
+    base = await finalize_uploaded_media(
         tmp_path=tmp, ext=ext, filename=spec.name or video.filename,
         language=spec.language, model=spec.model, generate_subs=False, jid=None,
         from_editor=False,
     )
     video_id = base.video_id
 
-    stored = [store_extra_audio(f) for f in tracks]
+    stored = [await asyncio.to_thread(store_extra_audio, f) for f in tracks]
     volumes = [t.volume for t in spec.tracks] or [1.0] * len(tracks)
     track_info = [
         {"role": role, "id": s.extra_audio_id, "name": role if s.name.rsplit(".", 1)[0] == role else f"{role} – {s.name}", "duration": s.duration, "volume": vol}

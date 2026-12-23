@@ -252,7 +252,7 @@ async def api_fetch_url(
         host = "url"
     filename = f"{host}.mp4"
 
-    resp = finalize_uploaded_media(
+    resp = await finalize_uploaded_media(
         tmp_path=dl_path,
         ext="mp4",
         filename=filename,
