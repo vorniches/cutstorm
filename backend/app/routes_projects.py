@@ -8,7 +8,7 @@ import time
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
-from . import projects, storage
+from . import light, projects, storage
 from .cleanup import sweep_orphans
 from .ingest import finalize_uploaded_media, receive_upload, store_extra_audio, transcribe_tasks
 from .models import (
@@ -192,6 +192,8 @@ def delete_transcript(video_id: str, drop_video: bool = False) -> dict:
     if drop_video and preview.exists():
         preview.unlink()
         removed.append("preview")
+    if drop_video:
+        light.light_path(video_id).unlink(missing_ok=True)
     if out.exists():
         out.unlink()
         removed.append("output")

@@ -7,7 +7,7 @@ import logging
 import os
 import time
 
-from . import projects, storage
+from . import projects, routes_uploads, storage
 from .ingest import transcribe_tasks
 from .storage import (
     AUDIO_EXTS,
@@ -151,6 +151,8 @@ def sweep_orphans() -> dict:
                     continue
                 p.unlink()
                 counts["extras"] += 1
+
+        routes_uploads.sweep()
 
         # Media taken in for a project of clips and used by none. The same grace
         # applies: the project may not be saved yet.

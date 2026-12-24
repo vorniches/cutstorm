@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 
-from . import storage, ws
+from . import light, storage, ws
 from .models import ExtraAudioResponse, Segment, TranscribeResponse
 from .storage import (
     AUDIO_EXTS,
@@ -381,6 +381,7 @@ async def add_media(tmp_path: Path, ext: str, filename: str | None) -> str:
             ).model_dump(mode="json")
             meta |= {"media_only": True, "has_audio": info.has_audio, "_cache_key": "__no_subs__"}
             atomic_write_text(meta_path(media_id), json.dumps(meta))
+    light.ensure(media_id)
     return media_id
 
 

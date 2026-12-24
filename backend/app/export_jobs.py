@@ -91,6 +91,10 @@ def begin(video_id: str) -> ExportJob:
     return job
 
 
+def busy() -> bool:
+    return bool(_jobs)
+
+
 def end(job: ExportJob) -> None:
     with _jobs_lock:
         if _jobs.get(job.video_id) is job:

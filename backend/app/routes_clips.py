@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import clips_export, export_jobs, projects, renderer, silence, storage, timeline, ws
+from . import clips_export, export_jobs, light, projects, renderer, silence, storage, timeline, ws
 from .ingest import transcribe_media, transcribe_tasks
 from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim
 from .projects import Output, Project
@@ -44,6 +44,7 @@ def media_info(media_id: str) -> dict | None:
         "id": media_id,
         "name": data.get("original_filename"),
         "is_audio_only": bool(data.get("is_audio_only")),
+        "light": light.light_path(media_id).exists(),
         **{k: data.get(k) for k in ("duration", "width", "height", "language", "status", "percent", "error")},
         "segments": data.get("segments") or [],
     }
@@ -153,6 +154,28 @@ def get_media(media_id: str) -> dict:
     if info is None:
         raise HTTPException(status_code=404, detail="video not found")
     return info
+
+
+@router.get("/api/media/{media_id}/light")
+def get_light(media_id: str) -> FileResponse:
+    """The small copy for phones. 404 while it is being made; asking starts that."""
+    validate_video_id(media_id)
+    if not light.ensure(media_id):
+        raise HTTPException(status_code=404, detail="not ready yet")
+    return FileResponse(light.light_path(media_id), media_type="video/mp4")
+
+
+@router.get("/api/media/{media_id}/frames/{number}")
+def get_frames(media_id: str, number: int) -> FileResponse:
+    """Small frames of minute `number`, one per second, ten in a row."""
+    validate_video_id(media_id)
+    data = projects.read_media(media_id)
+    if data is None or data.get("is_audio_only"):
+        raise HTTPException(status_code=404, detail="no such video")
+    path = light.sheet(media_id, number, float(data.get("duration") or 0))
+    if path is None:
+        raise HTTPException(status_code=404, detail="past the end of the video")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.put("/api/media/{media_id}/transcript")
