@@ -14,6 +14,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from . import canvas as canvas_mod, export_jobs, renderer, silence, simple_export, ws
+from .ffmpeg_graph import to_sdr
 from .models import Canvas, ExportRequest, ExportResponse, Segment, Word
 from .storage import (
     STATIC_DIR,
@@ -178,6 +179,9 @@ def plan_export(req: ExportRequest, media: Path) -> ExportPlan:
     if info.is_audio_only and canvas_cfg.preset == "source":
         canvas_cfg = canvas_cfg.model_copy(update={"preset": "9:16"})
     resolved = canvas_mod.resolve(canvas_cfg, info.width, info.height)
+    if info.hdr:
+        fit = resolved.ffmpeg_filter or f"scale={resolved.target_w}:{resolved.target_h}"
+        resolved.ffmpeg_filter = ",".join([*to_sdr(), fit])
 
     # ---- trim in/out edges ----
     trim_in = max(0.0, float(req.trim.in_sec))

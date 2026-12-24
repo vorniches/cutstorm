@@ -1,0 +1,50 @@
+"""Clips on the output's timeline; the frontend runs the same cases."""
+from __future__ import annotations
+
+import json
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from app import timeline
+from app.models import Segment
+from app.projects import Clip
+
+CASES = json.loads((Path(__file__).parent / "cases" / "timeline_cases.json").read_text())
+
+
+def _clips(case) -> list[Clip]:
+    return [Clip(**c) for c in case["clips"]]
+
+
+@pytest.mark.parametrize("case", CASES["place"], ids=lambda c: c["name"])
+def test_place(case):
+    placed = timeline.place(_clips(case), Fraction(*case["fps"]))
+    assert [[p.first_frame, p.frames] for p in placed] == case["frames"]
+
+
+@pytest.mark.parametrize("case", CASES["captions"], ids=lambda c: c["name"])
+def test_captions(case):
+    transcript = {k: [Segment(**s) for s in v] for k, v in case["transcript"].items()}
+    shown = timeline.captions(timeline.place(_clips(case), Fraction(*case["fps"])), lambda m: transcript[m])
+    assert len(shown) == len(case["expected"])
+    for got, want in zip(shown, case["expected"]):
+        assert (got.start, got.end) == pytest.approx((want["start"], want["end"]))
+        assert got.text == want["text"]
+        assert [w.text for w in got.words] == [w[2] for w in want["words"]]
+        assert [t for w in got.words for t in (w.start, w.end)] == pytest.approx([t for w in want["words"] for t in w[:2]])
+
+
+@pytest.mark.parametrize("case", CASES["framed"], ids=lambda c: c["name"])
+def test_framed(case):
+    src, target, *rest = case["args"]
+    assert timeline.framed(tuple(src), tuple(target), *rest) == pytest.approx(case["rect"], abs=0.01)
+
+
+def test_a_split_without_a_change_is_no_cut():
+    a = Clip(id="a", media_id="a" * 16, in_sec=0, out_sec=2)
+    b = Clip(id="b", media_id="a" * 16, in_sec=2, out_sec=4)
+    assert [(c.in_sec, c.out_sec) for c in timeline.merged([a, b])] == [(0, 4)]
+    assert len(timeline.merged([a, b.model_copy(update={"volume": 0.5})])) == 2
+    assert len(timeline.merged([b, a])) == 2

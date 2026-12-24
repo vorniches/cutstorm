@@ -19,7 +19,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import routes_export, routes_media, routes_projects, routes_transcribe, url_import, ws
+from . import routes_clips, routes_export, routes_media, routes_projects, routes_transcribe, url_import, ws
 from .cleanup import orphan_loop, sweep_loop, sweep_orphans
 from .routes_media import FONTS_DIR
 from .security import SameSiteOnly
@@ -61,7 +61,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="CutStorm", lifespan=lifespan)
 app.add_middleware(SameSiteOnly)
-for module in (routes_transcribe, url_import, routes_projects, routes_media, routes_export):
+for module in (routes_transcribe, url_import, routes_projects, routes_media, routes_export, routes_clips):
     app.include_router(module.router)
 
 

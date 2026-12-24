@@ -3,6 +3,8 @@ picture and sound of a short clip, and mixing the source's sound with the extra
 tracks."""
 from __future__ import annotations
 
+import functools
+import subprocess
 from fractions import Fraction
 from pathlib import Path
 
@@ -68,3 +70,19 @@ def audio_mix(
     labels = "".join(label for _chain, label in lanes)
     mix = f"{labels}amix=inputs={len(lanes)}:duration=longest:normalize=0[a]"
     return f"{chains};{mix}", ["-map", "[a]", *ENCODE_AUDIO]
+
+
+@functools.lru_cache(maxsize=1)
+def _can_convert_hdr() -> bool:
+    filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    return " zscale " in filters and " tonemap " in filters
+
+
+def to_sdr() -> list[str]:
+    """Filters that turn a high dynamic range picture into an ordinary one."""
+    if not _can_convert_hdr():
+        return []
+    return [
+        "zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709",
+        "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv", "format=yuv420p",
+    ]

@@ -133,6 +133,12 @@ Another program can hand Cut/Storm a finished cut and get a project back that is
 
 `GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold, no watermark.
 
+### Projects made of clips
+
+`GET /api/projects/<id>` gives the whole project: its sources, and its outputs, each a list of clips (`media_id`, `in_sec`, `out_sec`). Change it and send it back with `PUT /api/projects/<id>` as `{"base_revision": <the revision you read>, "project": {...}}`; if somebody else saved in between, the answer is 409.
+
+`POST /api/projects/<id>/exports` renders the saved project, `{"outputs": [...]}` picks some of its videos. It answers at once; `GET /api/exports?project_id=<id>` tells how far they are, `GET /api/projects/<id>/download?output=<id>` fetches one, and without `output` all of them in a ZIP.
+
 ### Timing a known text
 
 When the words of a recording are known, for example a voice-over read from a script, they can be timed without transcribing. Upload the recording to `POST /api/extra-audio` (form field `file`), then call `POST /api/transcribe-extra` with the form fields:

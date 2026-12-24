@@ -41,7 +41,7 @@ def render_page_url(server: tuple[str, int | None] | None = None) -> str:
     return os.environ.get("RENDER_URL") or f"http://127.0.0.1:{port}/?render=1"
 
 
-def _build_render_state(
+def build_render_state(
     segments: list[Segment],
     style: Style,
     position: Position,
@@ -313,7 +313,7 @@ def render_export(
     Intended to be called via asyncio.to_thread from async FastAPI handler.
     """
     out.parent.mkdir(parents=True, exist_ok=True)
-    state = _build_render_state(
+    state = build_render_state(
         segments, style, position, size, canvas,
         target_w, target_h, duration, is_audio_only,
         watermark=watermark,
@@ -344,6 +344,27 @@ def render_export(
         )
     log.info("renderer.ffmpeg cmd=%s", shlex.join(cmd))
 
+    run_with_overlay(
+        cmd, state, fps=fps, segments=segments, style=style,
+        on_progress=on_progress, render_url=render_url, job=job,
+    )
+
+
+def run_with_overlay(
+    cmd: list[str],
+    state: dict,
+    fps: Fraction,
+    segments: list[Segment],
+    style: Style,
+    on_progress: Optional[ProgressCb] = None,
+    render_url: str | None = None,
+    job: ExportJob | None = None,
+    pass_fds: tuple[int, ...] = (),
+) -> None:
+    """Run ffmpeg with the subtitle overlay of `state` on its stdin. Blocking.
+
+    `pass_fds` are further pipes the command reads; this process's copies are
+    closed once ffmpeg has them."""
     # stderr → tempfile (not PIPE) so ffmpeg's output doesn't deadlock us
     # when the OS pipe buffer fills up. We read it at the end for diagnostics.
     stderr_file = tempfile.TemporaryFile(mode="w+b")
@@ -352,7 +373,10 @@ def render_export(
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=stderr_file,
+        pass_fds=pass_fds,
     )
+    for fd in pass_fds:
+        os.close(fd)
     assert proc.stdin is not None
     if job is not None:
         job.track(proc)
@@ -382,9 +406,9 @@ def render_export(
     async def _drive() -> int:
         return await _capture_frames(
             state=state,
-            target_w=target_w,
-            target_h=target_h,
-            duration=duration,
+            target_w=state["dims"]["w"],
+            target_h=state["dims"]["h"],
+            duration=state["duration"],
             fps=fps,
             segments=segments,
             style=style,

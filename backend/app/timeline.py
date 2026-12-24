@@ -1,0 +1,102 @@
+"""Where the clips of an output lie in time, and which captions they show.
+
+`frontend/src/project/timeline.ts` does the same for the preview; both are
+tested against `tests/fixtures/timeline_cases.json`.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Callable
+
+from .models import Segment, Word
+from .projects import Clip
+
+# Clips this close together show the source without a cut.
+JOIN_EPS = 1e-3
+
+
+@dataclass(frozen=True)
+class Placed:
+    """A clip on the output's timeline, on whole frames."""
+    clip: Clip
+    first_frame: int
+    frames: int
+    fps: Fraction
+
+    @property
+    def start(self) -> float:
+        return float(self.first_frame / self.fps)
+
+    @property
+    def end(self) -> float:
+        return float((self.first_frame + self.frames) / self.fps)
+
+
+def continues(a: Clip, b: Clip) -> bool:
+    return a.media_id == b.media_id and abs(a.out_sec - b.in_sec) <= JOIN_EPS
+
+
+def merged(clips: list[Clip]) -> list[Clip]:
+    """Clips that only a split separates, put back together."""
+    out: list[Clip] = []
+    for clip in clips:
+        last = out[-1] if out else None
+        if last and continues(last, clip) and last.volume == clip.volume and last.frame == clip.frame:
+            out[-1] = last.model_copy(update={"out_sec": clip.out_sec})
+        else:
+            out.append(clip)
+    return out
+
+
+def place(clips: list[Clip], fps: Fraction) -> list[Placed]:
+    out: list[Placed] = []
+    at = 0
+    for clip in clips:
+        frames = max(1, round(Fraction(clip.out_sec - clip.in_sec) * fps))
+        out.append(Placed(clip, at, frames, fps))
+        at += frames
+    return out
+
+
+def captions(placed: list[Placed], transcript: Callable[[str], list[Segment]]) -> list[Segment]:
+    """Captions of the clips in output time; `transcript` gives those of a media file."""
+    out: list[Segment] = []
+    for i, p in enumerate(placed):
+        clip = p.clip
+        joined_left = i > 0 and continues(placed[i - 1].clip, clip)
+        joined_right = i + 1 < len(placed) and continues(clip, placed[i + 1].clip)
+
+        def shown(w: Word) -> bool:
+            middle = (w.start + w.end) / 2
+            left = middle >= clip.in_sec if joined_left else w.end > clip.in_sec
+            right = middle < clip.out_sec if joined_right else w.start < clip.out_sec
+            return left and right
+
+        def moved(t: float) -> float:
+            return min(max(t, clip.in_sec), clip.out_sec) - clip.in_sec + p.start
+
+        for s in transcript(clip.media_id):
+            if s.end <= clip.in_sec or s.start >= clip.out_sec:
+                continue
+            words = [Word(start=moved(w.start), end=moved(w.end), text=w.text) for w in s.words if shown(w)]
+            if s.words and not words:
+                continue
+            text = " ".join(w.text for w in words).strip() if words else s.text
+            out.append(Segment(start=moved(s.start), end=min(moved(s.end), p.end), text=text, words=words))
+    return out
+
+
+def framed(
+    src: tuple[int, int], target: tuple[int, int], mode: str, x: float, y: float, zoom: float,
+) -> tuple[float, float, float, float]:
+    """Where the whole source picture lands in the target: left, top, width, height.
+    Parts outside the target are cut off."""
+    sw, sh = src
+    tw, th = target
+    scale = (max if mode == "fill" else min)(tw / sw, th / sh) * zoom
+    w, h = sw * scale, sh * scale
+    # What overflows is shifted by x/y; what is smaller is centred.
+    left = (tw - w) * (x / 100 if w > tw else 0.5)
+    top = (th - h) * (y / 100 if h > th else 0.5)
+    return left, top, w, h

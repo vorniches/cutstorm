@@ -28,6 +28,8 @@ class ProbeInfo:
     fps: Fraction | None = None
     video_codec: str | None = None
     audio_codec: str | None = None
+    # Recorded in high dynamic range (what iPhones do by default).
+    hdr: bool = False
 
 
 def probe(video: Path) -> ProbeInfo:
@@ -35,7 +37,8 @@ def probe(video: Path) -> ProbeInfo:
         [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,time_base:format=duration",
+            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,time_base,color_transfer"
+            ":stream_side_data=rotation:format=duration",
             "-of", "json",
             str(video),
         ],
@@ -54,15 +57,22 @@ def probe(video: Path) -> ProbeInfo:
             raise RuntimeError(f"no media streams in {video}")
         return ProbeInfo(duration=duration, width=0, height=0, is_audio_only=True, has_audio=True,
                          audio_codec=aud.get("codec_name"))
+    width, height = int(vid.get("width", 0)), int(vid.get("height", 0))
+    # Phones store upright video lying down with a note to turn it; ffmpeg and
+    # browsers follow the note, so this is the size everything else sees.
+    rotation = next((d["rotation"] for d in vid.get("side_data_list", []) if "rotation" in d), 0)
+    if round(float(rotation)) % 180:
+        width, height = height, width
     return ProbeInfo(
         duration=duration,
-        width=int(vid.get("width", 0)),
-        height=int(vid.get("height", 0)),
+        width=width,
+        height=height,
         is_audio_only=False,
         has_audio=aud is not None,
         fps=_steady_fps(vid),
         video_codec=vid.get("codec_name"),
         audio_codec=aud.get("codec_name") if aud else None,
+        hdr=vid.get("color_transfer") in ("smpte2084", "arib-std-b67"),
     )
 
 
