@@ -1,9 +1,10 @@
-"""Background removal of files nobody owns, and of transcriptions nobody runs."""
+"""Background removal of files nobody owns, of old exports, and of transcriptions nobody runs."""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import os
 import time
 
 from . import storage
@@ -18,6 +19,10 @@ from .storage import (
 )
 
 log = logging.getLogger("cutstorm")
+
+# Rendered files are deleted after this many days; 0 keeps them. The project
+# itself stays, so an export can be made again.
+EXPORT_KEEP_DAYS = float(os.environ.get("EXPORT_KEEP_DAYS") or 7)
 
 
 def _sweep_stale_meta() -> dict:
@@ -45,12 +50,31 @@ def _sweep_stale_meta() -> dict:
     return {"stale_marked": n}
 
 
+def _sweep_old_exports() -> dict:
+    """Delete exported videos and GIFs older than EXPORT_KEEP_DAYS."""
+    n = 0
+    if EXPORT_KEEP_DAYS > 0:
+        oldest = time.time() - EXPORT_KEEP_DAYS * 24 * 3600
+        for f in [*storage.OUTPUTS_DIR.glob("*.mp4"), *storage.OUTPUTS_DIR.glob("*.gif")]:
+            # `<id>.part.gif` is what a killed conversion leaves behind.
+            if not VIDEO_ID_RE.match(f.name.split(".")[0]):
+                continue
+            try:
+                if f.stat().st_mtime < oldest:
+                    f.unlink()
+                    n += 1
+            except OSError as exc:
+                log.warning("exports.sweep skip %s: %s", f.name, exc)
+    return {"old_exports": n}
+
+
 def sweep_orphans() -> dict:
     """Remove artifacts on disk whose owning meta no longer exists.
 
     Cleans thumbnails sprite sheets, output mp4s, ass subtitle files, URL
     cache entries that point at missing videos, and extra-audio files not
-    referenced by any project. Also runs the pending→stale pass."""
+    referenced by any project. Also deletes old exports and runs the
+    pending→stale pass."""
     counts = {"thumbs": 0, "outputs": 0, "ass": 0, "url_cache": 0, "extras": 0}
     try:
         owned = existing_video_ids()
@@ -128,9 +152,7 @@ def sweep_orphans() -> dict:
     except Exception as exc:  # pragma: no cover
         log.warning("orphan_sweep failed: %s", exc)
 
-    # Also run the pending-stale pass.
-    stale = _sweep_stale_meta()
-    summary = {**counts, **stale}
+    summary = {**counts, **_sweep_old_exports(), **_sweep_stale_meta()}
     log.info("orphan_sweep %s", summary)
     return summary
 

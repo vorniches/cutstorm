@@ -157,6 +157,7 @@ Environment variables (see `docker-compose.yml`):
 | `WHISPERX_SKIP_ALIGN` | `0`          | `1` skips wav2vec2 alignment (faster, coarser word timing).     |
 | `MAX_FETCH_SEC`       | `900`        | Max duration for URL import. Longer → 413.                       |
 | `MAX_UPLOAD_BYTES`    | `2147483648` | Max upload size (2 GB default).                                 |
+| `EXPORT_KEEP_DAYS`    | `7`          | Days before an exported file is deleted; `0` keeps them. Projects stay. |
 | `ALLOWED_HOSTS`       | empty        | Extra host names the app is opened under, comma-separated.      |
 | `BIND`                | `127.0.0.1`  | Address Docker publishes the port on.                           |
 
