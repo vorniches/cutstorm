@@ -332,6 +332,7 @@ export async function sweepOrphansNow(): Promise<{
   ass: number;
   url_cache: number;
   extras: number;
+  old_exports: number;
   stale_marked: number;
 }> {
   const res = await fetch(`${API_BASE}/api/storage/sweep-now`, { method: "POST" });

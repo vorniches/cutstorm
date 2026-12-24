@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -233,3 +235,38 @@ def test_sweep_keeps_active_pending(fresh_dirs) -> None:
         loop.run_until_complete(asyncio.sleep(0))
         ingest.transcribe_tasks.pop(video_id, None)
         loop.close()
+
+
+# ---------- Old exports ----------
+
+
+@pytest.fixture
+def exports(fresh_dirs):
+    """An old and a fresh export of two projects that still exist."""
+    uploads, outputs = fresh_dirs
+    old, new = "a" * 16, "b" * 16
+    for vid in (old, new):
+        _seed_project(uploads, vid)
+    names = [f"{old}.mp4", f"{old}.gif", f"{old}.part.gif", f"{new}.mp4", f"thumbs_{old}_40_160.jpg", "mine.mp4"]
+    for name in names:
+        (outputs / name).write_bytes(b"x")
+        if name != f"{new}.mp4":
+            eight_days_ago = time.time() - 8 * 24 * 3600
+            os.utime(outputs / name, (eight_days_ago, eight_days_ago))
+    return uploads, outputs, old, new
+
+
+def test_old_exports_are_deleted_and_their_projects_stay(exports) -> None:
+    uploads, outputs, old, new = exports
+    r = TestClient(app).post("/api/storage/sweep-now")
+    assert r.json()["old_exports"] == 3
+    # Only exports go: not thumbnails, and not files the app did not name.
+    assert sorted(f.name for f in outputs.iterdir()) == sorted([f"{new}.mp4", f"thumbs_{old}_40_160.jpg", "mine.mp4"])
+    assert (uploads / f"{old}.json").exists() and (uploads / f"{old}.mp4").exists()
+
+
+def test_exports_are_kept_when_expiry_is_off(exports, monkeypatch) -> None:
+    _, outputs, *_ = exports
+    monkeypatch.setattr(cleanup, "EXPORT_KEEP_DAYS", 0.0)
+    assert cleanup.sweep_orphans()["old_exports"] == 0
+    assert len(list(outputs.iterdir())) == 6

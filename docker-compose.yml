@@ -18,6 +18,7 @@ services:
       WHISPER_COMPUTE: int8
       WHISPER_DEVICE: cpu
       MAX_UPLOAD_BYTES: "107374182400"
+      EXPORT_KEEP_DAYS: "${EXPORT_KEEP_DAYS:-7}"
 
   test:
     build:
