@@ -283,6 +283,13 @@ div.hint span { flex: 1; }
 .look-sample > div { position: absolute; left: 50%; top: 50%; width: 460px; transform: translate(-50%, -50%) scale(0.23); display: grid; justify-items: center; }
 .look-sample > div > div { width: auto !important; }
 .track { border-top: 1px solid var(--border); padding-top: 10px; }
+.start-at { flex-direction: row; align-items: center; justify-content: space-between; color: var(--fg-2); margin-bottom: 8px; }
+.start-at input { width: 92px; }
+.take { width: 100%; justify-content: flex-start; gap: 8px; min-height: 34px; padding: 0 8px; background: transparent; font-weight: 400; color: var(--fg-2); }
+.take .cut-off { flex: 1; text-align: left; }
+.take small, .take time { color: var(--fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
+.take.active { background: var(--surface-2); color: #fff; box-shadow: inset 2px 0 0 var(--signal); }
+.narrow .take { min-height: 44px; }
 
 .words { display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 100%; }
 .word-list { flex: 1; overflow-y: auto; min-height: 0; }

@@ -200,16 +200,22 @@ def build_sound(
         a, b = span.get(p.clip.media_id, (p.clip.in_sec, p.clip.out_sec))
         span[p.clip.media_id] = min(a, p.clip.in_sec), max(b, p.clip.out_sec)
 
-    lanes: dict[str, list[tuple[np.ndarray, float]]] = {}
+    lanes: dict[str, list[tuple[np.ndarray, float, int]]] = {}
     for media_id, (start, end) in span.items():
         path, info = media[media_id]
         # A frame more than asked for: clip lengths are rounded to frames.
         end += 0.1
         lanes[media_id] = []
-        if info.has_audio and output.source_volume > 0:
-            lanes[media_id].append((_decode(path, start, end, folder, job), output.source_volume))
-        for t in project.source(media_id).linked_tracks:
-            lanes[media_id].append((_decode(_track_file(t), start, end, folder, job), t.volume))
+        source = project.source(media_id)
+        own = output.source_volume * source.volume
+        if info.has_audio and own > 0:
+            lanes[media_id].append((_decode(path, start, end, folder, job), own, 0))
+        for t in source.linked_tracks:
+            a, b = max(0.0, start + t.offset), end + t.offset
+            if b > a:
+                # A track that starts later than the picture is silent until then.
+                late = round((a - start - t.offset) * RATE)
+                lanes[media_id].append((_decode(_track_file(t), a, b, folder, job), t.volume, late))
     if not any(lanes.values()):
         return None
 
@@ -219,9 +225,10 @@ def build_sound(
             first, last = (round(Fraction(n) / p.fps * RATE) for n in (p.first_frame, p.first_frame + p.frames))
             mix = np.zeros((last - first, 2), dtype=np.float32)
             offset = round((p.clip.in_sec - span[p.clip.media_id][0]) * RATE)
-            for samples, volume in lanes[p.clip.media_id]:
-                part = samples[offset:offset + len(mix)]
-                mix[:len(part)] += part.astype(np.float32) / 32768 * (volume * p.clip.volume)
+            for samples, volume, late in lanes[p.clip.media_id]:
+                quiet = min(max(0, late - offset), len(mix))
+                part = samples[max(0, offset - late):max(0, offset - late) + len(mix) - quiet]
+                mix[quiet:quiet + len(part)] += part.astype(np.float32) / 32768 * (volume * p.clip.volume)
             fade = min(FADE, len(mix) // 2)
             ramp = np.linspace(0, 1, fade, dtype=np.float32)[:, None]
             if fade and i > 0 and not timeline.continues(placed[i - 1].clip, p.clip):

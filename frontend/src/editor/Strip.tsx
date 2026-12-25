@@ -5,7 +5,7 @@ import { call } from "../project/api";
 import { player, usePlayer } from "../project/player";
 import { useUploads } from "../project/media";
 import type { Placed } from "../project/timeline";
-import type { Media, Output, Track } from "../project/types";
+import type { Media, Output, Source, Track } from "../project/types";
 import { holdAndMove } from "./hold";
 import { clock, Icon } from "./ui";
 
@@ -31,7 +31,7 @@ type Props = {
   open?: number | null;
   rows?: ReactNode;
   output?: Output;
-  linked?: (mediaId: string) => Track[];
+  source?: (mediaId: string) => Source | undefined;
   showSound?: boolean;
 };
 
@@ -314,7 +314,7 @@ export function Strip(props: Props) {
             {props.open != null && <OpenMark from={props.open} pps={pps} pad={pad} />}
           </div>
           {props.showSound && props.output && (
-            <Sounds output={props.output} placed={placed} media={media} linked={props.linked!} pps={pps} pad={pad} />
+            <Sounds output={props.output} placed={placed} media={media} source={props.source!} pps={pps} pad={pad} />
           )}
           {!centred && <Playhead pps={pps} pad={pad} />}
         </div>
@@ -447,31 +447,37 @@ function Wave({ path, from, to }: { path: string; from: number; to: number }) {
   );
 }
 
-function Sounds({ output, placed, media, linked, pps, pad }: {
-  output: Output; placed: Placed[]; media: Record<string, Media | null>; linked: (id: string) => Track[]; pps: number; pad: number;
+function Sounds({ output, placed, media, source, pps, pad }: {
+  output: Output; placed: Placed[]; media: Record<string, Media | null>; source: (id: string) => Source | undefined; pps: number; pad: number;
 }) {
   const uploads = useUploads();
   const total = placed[placed.length - 1]?.end ?? 0;
   const own = new Map<string, Track>();
-  for (const p of placed) for (const t of linked(p.clip.media_id)) own.set(t.id, t);
+  for (const p of placed) for (const t of source(p.clip.media_id)?.linked_tracks ?? []) own.set(t.id, t);
+  const heard = (p: Placed) => !!media[p.clip.media_id]?.has_audio && (source(p.clip.media_id)?.volume ?? 1) > 0;
   const row = (key: string, name: string, bars: ReactNode) => (
     <div className="sound-row" key={key} data-testid="sound-row"><span className="sound-name">{name}</span>{bars}</div>
   );
   return (
     <div className="sounds">
-      {output.source_volume > 0 && placed.some((p) => media[p.clip.media_id]?.has_audio) && row("source", "Video sound", placed.map((p, i) => {
+      {output.source_volume > 0 && placed.some(heard) && row("source", "Video sound", placed.map((p, i) => {
         const m = media[p.clip.media_id];
-        return m && m.has_audio && !(m.id in uploads) && (
+        return m && heard(p) && !(m.id in uploads) && (
           <div key={i} className="bar" style={{ left: pad + p.start * pps, width: (p.end - p.start) * pps }}>
             <Wave path={m.id} from={p.clip.in_sec / m.duration} to={p.clip.out_sec / m.duration} />
           </div>
         );
       }))}
-      {[...own.values()].map((t) => row(t.id, t.name ?? "Track", placed.map((p, i) => linked(p.clip.media_id).some((x) => x.id === t.id) && (
-        <div key={i} className="bar" style={{ left: pad + p.start * pps, width: (p.end - p.start) * pps }}>
-          <Wave path={`extra/${t.id}`} from={p.clip.in_sec / (t.duration || 1)} to={p.clip.out_sec / (t.duration || 1)} />
-        </div>
-      ))))}
+      {[...own.values()].map((t) => row(t.id, t.name ?? "Track", placed.map((p, i) => {
+        const length = t.duration || 1;
+        const start = p.clip.in_sec + t.offset;
+        const [a, b] = [Math.max(0, start), Math.min(p.clip.out_sec + t.offset, length)];
+        return b > a && source(p.clip.media_id)?.linked_tracks.some((x) => x.id === t.id) && (
+          <div key={i} className="bar" style={{ left: pad + (p.start + a - start) * pps, width: (b - a) * pps }}>
+            <Wave path={`extra/${t.id}`} from={a / length} to={b / length} />
+          </div>
+        );
+      })))}
       {output.tracks.map((t) => row(t.id, t.name ?? "Track", (
         <div className="bar" style={{ left: pad, width: Math.min(total, t.duration ?? total) * pps }}>
           <Wave path={`extra/${t.id}`} from={0} to={t.duration ? Math.min(1, total / t.duration) : 1} />

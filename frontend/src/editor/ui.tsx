@@ -8,6 +8,7 @@ const PATHS: Record<string, string> = {
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13", copy: "M9 9h11v11H9zM15 9V4H4v11h5", plus: "M12 5v14M5 12h14",
   frame: "M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4", text: "M5 6V4h14v2M12 4v16M9 20h6",
   words: "M4 6h16M4 11h16M4 16h10", sound: "M4 10v4h4l5 4V6L8 10zM17 9a4 4 0 0 1 0 6", pauses: "M4 12h3M17 12h3M10 6v12M14 6v12",
+  takes: "M3 8h13v11H3zM7 8V4h14v11h-5",
   phone: "M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2", close: "M6 6l12 12M18 6L6 18",
   left: "M14 6l-6 6 6 6", right: "M10 6l6 6-6 6", start: "M6 4v16M20 12H10M14 8l-4 4 4 4", end: "M18 4v16M4 12h10M10 8l4 4-4 4",
   export: "M12 16V4M7 9l5-5 5 5M5 14v6h14v-6",

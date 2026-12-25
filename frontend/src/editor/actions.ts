@@ -1,7 +1,7 @@
 /** What the buttons of the editor do. */
 import { gesture, currentOutput, edit, editOutput, notify, report, set, useEditor, type View } from "../project/store";
 import {
-  addOutput, addSource, duplicateClip, keepParts, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
+  addOutput, addSource, changeClip, chooseTake, duplicateClip, keepParts, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
   split, trim,
 } from "../project/ops";
 import { addFiles, evenOutNew, placeLater, sendUploads, take, watchMedia, type Taken } from "../project/media";
@@ -10,7 +10,7 @@ import { getMedia, speechOf } from "../project/api";
 import { player, usePlayer } from "../project/player";
 import { addressOf, closeProject, startProject } from "../project/save";
 import { useSettings } from "../project/settings";
-import type { Clip, Media, Output } from "../project/types";
+import type { Clip, Media, Output, Take } from "../project/types";
 
 const state = useEditor.getState;
 export const known = (): Record<string, Media> =>
@@ -168,6 +168,24 @@ export async function pausesOf(clip: Clip, threshold_sec: number, padding_sec: n
 export function removePauses(clip: Clip, keep: [number, number][]): void {
   editOutput((o) => keepParts(o, clip.id, keep));
   set({ panel: null });
+}
+
+/** Use another take, and play it. */
+export function putTake(clip: Clip, take: Take, others: Take[]): void {
+  const even = currentOutput(state())?.even_volume;
+  editOutput((o) => {
+    const next = chooseTake(o, clip.id, take, others);
+    return even ? changeClip(next, clip.id, { volume: 1 }) : next;
+  });
+  if (even) void evenOutNew(take.media_id);
+  set({ clipId: clip.id });
+  // The new plan reaches the player with the next render.
+  requestAnimationFrame(() => {
+    const p = placeOutput(currentOutput(state())!, known()).find((x) => x.clip.id === clip.id);
+    if (!p) return;
+    player.seek(p.start);
+    player.play();
+  });
 }
 
 // ---------- cutting a long video ----------

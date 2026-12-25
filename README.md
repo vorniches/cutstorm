@@ -67,6 +67,8 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Aspect presets (source, 9:16, 16:9, 1:1, 4:5), with every clip moved, zoomed or shown whole in the frame
     - [x] Custom crop
     - [x] Remove pauses (threshold + padding)
+    - [x] Takes: read a line as often as you like, even in one file, and pick the reading by ear
+    - [x] Sound from a separate microphone, put in time with the camera automatically
     - [x] Mix any number of extra audio tracks (voiceover, music, effects), each with its own volume and its own subtitles
     - [x] Loop a clip for the length of an audio track (Coub-style)
 - [x] **Use your phone**
@@ -202,6 +204,41 @@ The answer comes at once and has the `id` of the media. The page is drawn in the
 Progress and errors are kept until the server restarts; after that an unfinished page answers 404, send it again. A file that no project uses is deleted after a day.
 
 For a recording that does not exist yet, send its length and words instead of a page: `{"name": "line 4", "duration": 2.5, "words": [...]}` gives silence with a transcript, ready at once.
+
+### Takes
+
+A clip can have other recordings to choose from. In Edit, the Takes panel looks for the words of the clip in every file of the project and lists each reading it finds; a click puts that reading in the place of the clip and plays it. What follows moves along, the frame and the volume stay.
+
+In the project file the reading in use is the clip itself, and the others are its `takes`:
+
+```json
+{"id": "c4", "media_id": "<placeholder>", "in_sec": 0, "out_sec": 7.4,
+ "takes": [{"media_id": "<recording>", "in_sec": 41.1, "out_sec": 49.0}]}
+```
+
+Every file named there has to be in the `sources` of the project. Splitting a clip drops its `takes`, since they are of the whole line; the panel finds them again for each part.
+
+`POST /api/match` does the search. It gets words, as `GET /api/media/<id>` has them in `segments`, and moments of the line that should be found in the readings:
+
+```json
+{"line": [{"start": 0, "end": 0.4, "text": "Half"}], "recording": [], "moments": [0.2]}
+```
+
+The answer is a list of readings in the order of the recording: `in_sec`, `out_sec`, `score` (1 when all words are the same) and `moments`, each with `at`, its time in the recording, and `sure`, false when the word at that moment is missing there. Words are matched as one sequence, so a phrase that comes twice in a line is not mixed up.
+
+When the text of a recording is known, `POST /api/media/<id>/transcribe` takes it as `text`, with a `language`. It works as described in "Timing a known text".
+
+### A separate microphone
+
+In Edit, open Sound and add the recording of the microphone to the video of the camera. The two are matched by the rhythm of their loudness, and the camera's own sound is switched off. If they do not clearly belong together, both stay on and the start can be set by hand. The clocks of two devices drift apart in very long recordings; this is not corrected.
+
+Through the API: upload the sound to `POST /api/extra-audio`, ask `POST /api/media/<id>/microphone` with `{"track": "<extra_audio_id>"}` for its `offset` and whether it is `sure`, then put it into the source:
+
+```json
+{"media_id": "<camera>", "volume": 0, "linked_tracks": [{"id": "<extra_audio_id>", "offset": -1.31, "volume": 1}]}
+```
+
+A time of the video plus `offset` is the same moment of the track. The words of a linked track in `track_segments` are in the time of the video.
 
 ### Timing a known text
 

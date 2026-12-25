@@ -1,4 +1,4 @@
-import type { Segment } from "../captions/types";
+import type { Segment, Word } from "../captions/types";
 import type { ExportFormat, ExportRecord, GifQuality, Media, Project, Track } from "./types";
 
 export class ApiError extends Error {
@@ -43,6 +43,12 @@ export const speechOf = (id: string, body: {
   in_sec: number; out_sec: number; segments: Segment[]; threshold_sec: number; padding_sec: number;
 }) => call<{ keep: [number, number][] }>(`/api/media/${id}/speech`, "POST", body).then((r) => r.keep);
 
+export type Reading = { in_sec: number; out_sec: number; score: number };
+/** Where a line is said in a recording: every reading of it. */
+export const findReadings = (line: Word[], recording: Word[]) => call<Reading[]>("/api/match", "POST", { line, recording });
+/** How a sound recorded apart from a video lies against it. */
+export const findOffset = (id: string, track: string) => call<{ offset: number; sure: boolean }>(`/api/media/${id}/microphone`, "POST", { track });
+
 export const importLink = (url: string, job: string) =>
   call<{ video_id: string }>(`/api/fetch-url?job_id=${job}`, "POST", { url, as_media: true }).then((r) => r.video_id);
 export const cancelImport = (job: string) => call(`/api/fetch-url/${job}/cancel`, "POST");
@@ -51,7 +57,7 @@ export async function uploadTrack(file: File): Promise<Track> {
   const form = new FormData();
   form.append("file", file);
   const r = await call<{ extra_audio_id: string; duration: number; name: string }>("/api/extra-audio", "POST", form);
-  return { id: r.extra_audio_id, name: r.name, duration: r.duration, volume: 1 };
+  return { id: r.extra_audio_id, name: r.name, duration: r.duration, volume: 1, offset: 0 };
 }
 export async function transcribeTrack(id: string, language: string, model: string): Promise<Segment[]> {
   const form = new FormData();

@@ -19,10 +19,16 @@ function made(name: string, ...args: string[]): string {
 const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"];
 const tone = (hz: number, volume = 0.5) => ["-f", "lavfi", "-i", `sine=f=${hz}:r=48000,volume=${volume}`];
 
+const bursts = ["-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3:seed=7:d=14,volume='gt(sin(t*7)+sin(t*11.3)+sin(t*3.1),0)':eval=frame"];
+
 export const files = {
   long: () => made("long.mp4", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=24", ...tone(300), ...encode),
   small: () => [["red", "720x1280", 2], ["green", "1280x720", 3], ["blue", "720x1280", 4]].map(([colour, size, d], i) =>
     made(`${colour}.mp4`, "-f", "lavfi", "-i", `color=c=${colour}:s=${size}:r=30:d=${d}`, ...tone(300 * (i + 1), i === 1 ? 0.05 : 0.5), ...encode)),
+  /** One uneven noise, recorded twice: the camera was switched on 1.5 s after the microphone. */
+  microphone: () => made("microphone.wav", ...bursts, "-t", "14"),
+  camera: () => made("camera.mp4", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=30:d=10", ...bursts,
+    "-filter_complex", "[1]atrim=1.5,asetpts=PTS-STARTPTS,lowpass=2500,volume=0.3[a]", "-map", "0:v", "-map", "[a]", ...encode),
   song: () => made("song.m4a", ...tone(440), "-t", "9", "-c:a", "aac"),
 };
 
@@ -68,7 +74,7 @@ export async function start(page: Page, input: string | string[], words = false)
   await page.getByTestId("editor").waitFor();
 }
 
-export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "pauses"): Promise<void> {
+export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "takes" | "pauses"): Promise<void> {
   const phone = isPhone(page);
   if (phone && (await page.getByTestId("close-panel").count())) await page.getByTestId("close-panel").click();
   const id = name === "pauses" ? "tool-pauses" : phone ? `tool-${name === "captions" ? "text" : name}` : `tab-${name}`;

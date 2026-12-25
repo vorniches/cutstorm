@@ -10,10 +10,11 @@ import { Help, useKeys } from "./Keys";
 import { CaptionsPanel, closePanel, FramePanel, PausesPanel, SoundPanel } from "./Panels";
 import { Stage, Transport } from "./Stage";
 import { CutStrip, EditStrip, EditTools, MarkButton, OutputList, SourceTabs, Tiles, Uploads, useMarking } from "./Views";
+import { TakesPanel } from "./Takes";
 import { EditWords, PickWords } from "./Words";
 import { Choice, Icon, useWide } from "./ui";
 
-const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", pauses: "Pauses" };
+const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", pauses: "Pauses" };
 const VIEWS = [["cut", "Cut"], ["join", "Join"], ["edit", "Edit"]] as const;
 const VIEW_ICONS = { cut: "cut", join: "join", edit: "strip" };
 
@@ -35,6 +36,7 @@ function PanelBody({ panel }: { panel: NonNullable<Panel> }) {
   if (panel === "captions") return <CaptionsPanel />;
   if (panel === "frame") return <FramePanel />;
   if (panel === "sound") return <SoundPanel />;
+  if (panel === "takes") return <TakesPanel />;
   return <PausesPanel />;
 }
 
@@ -69,7 +71,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   useEffect(() => followExports(id), [id]);
 
   // The panels of a wide window are tabs: one is always open.
-  const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound"];
+  const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound", "takes"];
   useEffect(() => {
     if (wide && (view === "edit" || view === "join") && !panel) set({ panel: "words" });
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -2,7 +2,11 @@ import type { CanvasConfig, Position, Segment, Size, Style } from "../captions/t
 
 /** The same shapes as in backend/app/projects.py. */
 
-export type Track = { id: string; name: string | null; duration: number | null; volume: number };
+export type Track = {
+  id: string; name: string | null; duration: number | null; volume: number;
+  /** Only for linked tracks: a time of the video plus this is the same moment of the track. */
+  offset: number;
+};
 
 export type Source = {
   media_id: string;
@@ -11,10 +15,15 @@ export type Source = {
   linked_tracks: Track[];
   /** "source" or the id of a linked track. */
   caption_track: string;
+  /** Of the file's own sound. 0 when a separate microphone replaces it. */
+  volume: number;
 };
 
 /** How a clip sits in the canvas; x and y (0..100) say which part stays visible. */
 export type Frame = { mode: "fill" | "fit"; x: number; y: number; zoom: number };
+
+/** Another recording that can stand in the place of a clip. */
+export type Take = { media_id: string; in_sec: number; out_sec: number };
 
 export type Clip = {
   id: string;
@@ -23,6 +32,8 @@ export type Clip = {
   out_sec: number;
   volume: number;
   frame: Frame | null;
+  /** The other takes; the one in use is the clip itself. */
+  takes: Take[];
 };
 
 export type Captions = {

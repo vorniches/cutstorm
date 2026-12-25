@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { CaptionText } from "../captions/CaptionBox";
 import type { AspectPreset, CanvasConfig, Style } from "../captions/types";
 import { CATEGORY_LABEL, fontsByCategory, useFontStore } from "../fonts";
-import { getLoudness, transcribeTrack, uploadTrack } from "../project/api";
-import { speechSettings } from "../project/media";
-import { applyLook, changeClip, changeTrack, defaultStyle, evenOut, removeTrack } from "../project/ops";
+import { findOffset, getLoudness, transcribeTrack, uploadTrack } from "../project/api";
+import { speechSettings, useUploads } from "../project/media";
+import { applyLook, changeClip, changeTrack, defaultStyle, evenOut, inVideoTime, linkMicrophone, removeTrack, shiftTrack } from "../project/ops";
 import { currentOutput, edit, editOutput, gesture, notify, report, set, useEditor } from "../project/store";
 import { frameOf, targetSize } from "../project/timeline";
 import { keepSettings, useSettings } from "../project/settings";
@@ -234,9 +234,11 @@ export function SoundPanel() {
   const media = useEditor((s) => s.media);
   useEditor((s) => s.clipId);
   usePlayer((s) => Math.floor(s.time * 4));
+  const uploads = useUploads();
   const [busy, setBusy] = useState<string | null>(null);
   const clip = chosenClip();
   const pct = (v: number) => `${Math.round(v * 100)} %`;
+  const source = clip && project.sources.find((s) => s.media_id === clip.media_id);
   const linked = project.sources.filter((s) => output.clips.some((c) => c.media_id === s.media_id)).flatMap((s) => s.linked_tracks);
 
   const setTrack = (id: string, patch: Partial<Track>) => edit((p) => ({
@@ -256,11 +258,23 @@ export function SoundPanel() {
     }
     setBusy(null);
   };
+  const microphone = async ([file]: File[], id: string) => {
+    setBusy("Matching it with the camera by sound");
+    try {
+      const track = await uploadTrack(file);
+      const { offset, sure } = await findOffset(id, track.id);
+      edit((p) => linkMicrophone(p, id, { ...track, offset }, sure));
+      notify(sure ? "The microphone is in time with the video and replaces its sound." : "The two do not sound alike, so both are on. Set where the microphone starts by hand.");
+    } catch (err) {
+      report(err);
+    }
+    setBusy(null);
+  };
   const words = async (t: Track) => {
     setBusy(`Recognising speech in ${t.name ?? "the track"}`);
     try {
       const { language, model } = speechSettings();
-      const segments = await transcribeTrack(t.id, language, model);
+      const segments = inVideoTime(await transcribeTrack(t.id, language, model), t.offset);
       edit((p) => ({ ...p, track_segments: { ...p.track_segments, [t.id]: segments } }));
       const now = currentOutput(useEditor.getState());
       if (now?.id === output.id) chooseTrack(t.id, now);
@@ -290,12 +304,28 @@ export function SoundPanel() {
       {[...linked, ...output.tracks].map((t) => (
         <div className="track" key={t.id} data-testid="track">
           <Slider label={t.name ?? "Track"} id={`track-volume-${t.id}`} value={t.volume} min={0} max={2} step={0.05} show={pct(t.volume)} onChange={(volume) => setTrack(t.id, { volume })} />
+          {linked.includes(t) && (
+            <label className="start-at">Starts in the video at, s
+              <input type="number" step={0.01} key={t.offset} defaultValue={(-t.offset).toFixed(3).replace(/0$/, "")} data-testid="track-start"
+                onBlur={(e) => {
+                  const offset = -Number(e.target.value);
+                  if (Math.abs(offset - t.offset) > 0.0005) edit((p) => shiftTrack(p, t.id, offset));
+                }} />
+            </label>
+          )}
           <div className="row">
             <button type="button" onClick={() => void words(t)} disabled={!!busy} data-testid="track-words">{project.track_segments[t.id]?.length ? "Recognise again" : "Captions from it"}</button>
             <button type="button" onClick={() => edit((p) => removeTrack(p, t.id))} data-testid="track-remove"><Icon name="trash" size={16} />Remove</button>
           </div>
         </div>
       ))}
+      {source && source.linked_tracks.length > 0 && media[source.media_id]?.has_audio && (
+        <Toggle label="Sound of the camera" id="camera-sound" value={source.volume > 0}
+          onChange={(on) => edit((p) => ({ ...p, sources: p.sources.map((s) => (s.media_id === source.media_id ? { ...s, volume: on ? 1 : 0 } : s)) }))} />
+      )}
+      {source && !source.linked_tracks.length && media[source.media_id] && !media[source.media_id]!.is_audio_only && !(source.media_id in uploads) && (
+        <FileButton id="add-microphone" className="wide" accept="audio/*,.webm" multiple={false} onFiles={(f) => void microphone(f, source.media_id)}><Icon name="plus" size={16} />Add sound from a separate microphone</FileButton>
+      )}
       <FileButton id="add-track" className="wide" accept="audio/*" onFiles={(f) => void add(f)}><Icon name="plus" size={16} />Add music or voice</FileButton>
       {output.tracks.length > 0 && output.clips.length === 1 && !linked.length && (
         <Toggle label="Repeat the clip" hint={`Until ${output.tracks[0].name ?? "the track"} ends, at ${clock(output.tracks[0].duration ?? 0)}`} id="loop-toggle"

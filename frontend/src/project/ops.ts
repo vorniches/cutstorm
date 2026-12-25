@@ -1,6 +1,6 @@
 /** Edits of a project: each takes one and returns a changed copy. */
 import type { AspectPreset, CanvasConfig, Segment, Style, Word } from "../captions/types";
-import { newId, type Captions, type Clip, type Look, type Media, type Output, type Project, type Track } from "./types";
+import { newId, type Captions, type Clip, type Look, type Media, type Output, type Project, type Take, type Track } from "./types";
 
 export const MIN_CLIP = 0.1;
 
@@ -28,7 +28,7 @@ export function shapeOf(media: Media | undefined): AspectPreset {
 }
 
 export function newClip(media: string, in_sec: number, out_sec: number, volume = 1): Clip {
-  return { id: newId(), media_id: media, in_sec, out_sec, volume, frame: null };
+  return { id: newId(), media_id: media, in_sec, out_sec, volume, frame: null, takes: [] };
 }
 
 /** All of one video, in its own shape: made by opening Edit, not by cutting. */
@@ -56,13 +56,13 @@ export function newOutput(
 
 export function addSource(p: Project, mediaId: string, name: string | null): Project {
   if (p.sources.some((s) => s.media_id === mediaId)) return p;
-  return { ...p, sources: [...p.sources, { media_id: mediaId, name, linked_tracks: [], caption_track: "source" }] };
+  return { ...p, sources: [...p.sources, { media_id: mediaId, name, linked_tracks: [], caption_track: "source", volume: 1 }] };
 }
 
 /** Drop a source with everything cut from it. */
 export function removeSource(p: Project, mediaId: string): Project {
   const outputs = p.outputs
-    .map((o) => ({ ...o, clips: o.clips.filter((c) => c.media_id !== mediaId) }))
+    .map((o) => ({ ...o, clips: o.clips.filter((c) => c.media_id !== mediaId).map((c) => ({ ...c, takes: c.takes.filter((t) => t.media_id !== mediaId) })) }))
     .filter((o, i) => o.clips.length || !p.outputs[i].clips.length);
   return { ...p, sources: p.sources.filter((s) => s.media_id !== mediaId), outputs };
 }
@@ -71,10 +71,11 @@ export function removeSource(p: Project, mediaId: string): Project {
 export function renameMedia(p: Project, from: string, to: string): Project {
   if (!p.sources.some((s) => s.media_id === from)) return p;
   const known = p.sources.some((s) => s.media_id === to);
+  const renamed = <T extends Take>(t: T): T => (t.media_id === from ? { ...t, media_id: to } : t);
   return {
     ...p,
     sources: known ? p.sources.filter((s) => s.media_id !== from) : p.sources.map((s) => (s.media_id === from ? { ...s, media_id: to } : s)),
-    outputs: p.outputs.map((o) => ({ ...o, clips: o.clips.map((c) => (c.media_id === from ? { ...c, media_id: to } : c)) })),
+    outputs: p.outputs.map((o) => ({ ...o, clips: o.clips.map((c) => ({ ...renamed(c), takes: c.takes.map(renamed) })) })),
   };
 }
 
@@ -124,11 +125,12 @@ export function changeClip(o: Output, id: string, patch: Partial<Clip>): Output 
   return { ...o, clips: o.clips.map((c) => (c.id === id ? { ...c, ...patch } : c)) };
 }
 
+/** The other takes are of the whole line, so its parts go without them: Takes finds them again by the words. */
 export function split(o: Output, id: string, at: number): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   const c = o.clips[i];
   if (!c || at < c.in_sec + MIN_CLIP || at > c.out_sec - MIN_CLIP) return o;
-  return { ...o, clips: [...o.clips.slice(0, i), { ...c, out_sec: at }, { ...c, id: newId(), in_sec: at }, ...o.clips.slice(i + 1)] };
+  return { ...o, clips: [...o.clips.slice(0, i), { ...c, out_sec: at, takes: [] }, { ...c, id: newId(), in_sec: at, takes: [] }, ...o.clips.slice(i + 1)] };
 }
 
 export function trim(o: Output, id: string, edge: "in" | "out", at: number, duration: number): Output {
@@ -159,8 +161,20 @@ export function moveClip(o: Output, id: string, to: number): Output {
 export function keepParts(o: Output, id: string, parts: [number, number][]): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   if (i < 0 || !parts.length) return o;
-  const made = parts.map(([a, b], n) => ({ ...o.clips[i], id: n === 0 ? id : newId(), in_sec: a, out_sec: b }));
+  const made = parts.map(([a, b], n) => ({ ...o.clips[i], id: n === 0 ? id : newId(), in_sec: a, out_sec: b, takes: parts.length > 1 ? [] : o.clips[i].takes }));
   return { ...o, clips: [...o.clips.slice(0, i), ...made, ...o.clips.slice(i + 1)] };
+}
+
+/** The same stretch of the same recording, give or take its edges. */
+export function sameTake(a: Take, b: Take): boolean {
+  const common = Math.min(a.out_sec, b.out_sec) - Math.max(a.in_sec, b.in_sec);
+  return a.media_id === b.media_id && common > Math.min(a.out_sec - a.in_sec, b.out_sec - b.in_sec) / 2;
+}
+
+/** Put another recording in the place of a clip. The others are kept, and so are the frame and the volume. */
+export function chooseTake(o: Output, id: string, take: Take, others: Take[]): Output {
+  const { media_id, in_sec, out_sec } = take;
+  return changeClip(o, id, { media_id, in_sec, out_sec, takes: others.map((t) => ({ media_id: t.media_id, in_sec: t.in_sec, out_sec: t.out_sec })) });
 }
 
 const TARGET_LUFS = -16;
@@ -177,15 +191,45 @@ export const evenOut = (o: Output, loudness: Record<string, number | null>): Out
 export const changeTrack = (tracks: Track[], id: string, patch: Partial<Track>): Track[] =>
   tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
 
+const movedBy = (list: Segment[], by: number): Segment[] =>
+  list.map((s) => ({ ...s, start: s.start + by, end: s.end + by, words: s.words?.map((w) => ({ ...w, start: w.start + by, end: w.end + by })) }));
+
+/** What a linked track says, in the time of its video. */
+export const inVideoTime = (list: Segment[], offset: number): Segment[] => movedBy(list, -offset).filter((s) => s.start >= 0);
+
+/** Sound of a separate microphone. In place of the camera's own when it is in time with it. */
+export function linkMicrophone(p: Project, mediaId: string, track: Track, sure: boolean): Project {
+  return {
+    ...p, sources: p.sources.map((s) => (s.media_id === mediaId
+      ? { ...s, volume: sure ? 0 : s.volume, linked_tracks: [...s.linked_tracks.filter((t) => t.id !== track.id), track] } : s)),
+  };
+}
+
+/** Move a linked track against its video, with its words. */
+export function shiftTrack(p: Project, trackId: string, offset: number): Project {
+  const now = p.sources.flatMap((s) => s.linked_tracks).find((t) => t.id === trackId);
+  const words = p.track_segments[trackId];
+  if (!now) return p;
+  return {
+    ...p,
+    sources: p.sources.map((s) => ({ ...s, linked_tracks: changeTrack(s.linked_tracks, trackId, { offset }) })),
+    track_segments: words ? { ...p.track_segments, [trackId]: movedBy(words, now.offset - offset) } : p.track_segments,
+  };
+}
+
 /** Remove a track wherever it is, with its captions. */
 export function removeTrack(p: Project, trackId: string): Project {
   const { [trackId]: _gone, ...track_segments } = p.track_segments;
   return {
     ...p, track_segments,
-    sources: p.sources.map((s) => ({
-      ...s, linked_tracks: s.linked_tracks.filter((t) => t.id !== trackId),
-      caption_track: s.caption_track === trackId ? "source" : s.caption_track,
-    })),
+    sources: p.sources.map((s) => {
+      const linked_tracks = s.linked_tracks.filter((t) => t.id !== trackId);
+      return {
+        ...s, linked_tracks, caption_track: s.caption_track === trackId ? "source" : s.caption_track,
+        // The camera is heard again when nothing replaces it.
+        volume: linked_tracks.length < s.linked_tracks.length && !linked_tracks.length ? 1 : s.volume,
+      };
+    }),
     outputs: p.outputs.map((o) => {
       const tracks = o.tracks.filter((t) => t.id !== trackId);
       return {

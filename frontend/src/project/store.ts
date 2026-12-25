@@ -5,7 +5,7 @@ import { renameMedia } from "./ops";
 import type { Media, Output, Project } from "./types";
 
 export type View = "home" | "cut" | "join" | "edit" | "export";
-export type Panel = "words" | "captions" | "frame" | "sound" | "pauses" | null;
+export type Panel = "words" | "captions" | "frame" | "sound" | "takes" | "pauses" | null;
 
 type State = {
   project: Project | null;

@@ -28,7 +28,7 @@ from .storage import (
     update_meta,
     video_path,
 )
-from .transcribe import ProbeInfo, probe, transcribe_stream
+from .transcribe import ProbeInfo, align_known_text, probe, transcribe_stream
 
 log = logging.getLogger("cutstorm")
 
@@ -113,6 +113,7 @@ async def _run_transcribe_stream(
     jid: str | None,
     cache_key: str,
     cancelled: dict,
+    text: str | None = None,
 ) -> None:
     """Drive transcribe_stream in a worker thread, push each segment via WS.
     Also writes each segment to meta.json incrementally so a page reload can
@@ -157,6 +158,10 @@ async def _run_transcribe_stream(
     def worker() -> tuple[list[Segment], str | None]:
         if cancelled["v"]:
             return [], None
+        known = align_known_text(media, text, language) if text else None
+        if known is not None:
+            on_segment(known, 0, 100)
+            return [known], language
         return transcribe_stream(
             media,
             language=language,
@@ -234,6 +239,23 @@ def receive_upload(file: UploadFile, prefix: str) -> Path:
     return tmp
 
 
+def _probe_new(path: Path) -> ProbeInfo:
+    """Recordings made in a browser do not say how long they are, and cannot be
+    searched. Written anew, without encoding, they can."""
+    info = probe(path)
+    if info.duration > 0:
+        return info
+    whole = path.with_name(f".{path.stem}.whole{path.suffix}")
+    try:
+        subprocess.run(["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", "-i", str(path), "-map", "0", "-c", "copy", str(whole)],
+                       check=True, capture_output=True)
+        info = probe(whole)
+        whole.replace(path)
+    finally:
+        whole.unlink(missing_ok=True)
+    return info
+
+
 def _store_media(tmp_path: Path, ext: str, filename: str | None) -> tuple[str, Path, ProbeInfo]:
     """Name the file after its content, unless it is here already, and probe it. Blocking."""
     video_id = hash_file(tmp_path)
@@ -246,7 +268,7 @@ def _store_media(tmp_path: Path, ext: str, filename: str | None) -> tuple[str, P
         tmp_path.rename(final)
 
     try:
-        info = probe(final)
+        info = _probe_new(final)
     except Exception as exc:
         log.warning("finalize.unreadable filename=%r err=%s", filename, exc)
         if existing is None:
@@ -357,11 +379,12 @@ async def finalize_uploaded_media(
 
 def _start_transcription(
     video_id: str, media: Path, language: str | None, model: str | None, jid: str | None, cache_key: str,
+    text: str | None = None,
 ) -> None:
     cancel_flag: dict = {"v": False}
     task = asyncio.get_running_loop().create_task(_run_transcribe_stream(
         video_id=video_id, media=media, language=language, model=model,
-        jid=jid, cache_key=cache_key, cancelled=cancel_flag,
+        jid=jid, cache_key=cache_key, cancelled=cancel_flag, text=text,
     ))
     transcribe_tasks[video_id] = (task, cancel_flag)
 
@@ -390,7 +413,7 @@ async def add_media(tmp_path: Path, ext: str, filename: str | None) -> str:
     return media_id
 
 
-def transcribe_media(media_id: str, language: str | None, model: str | None) -> bool:
+def transcribe_media(media_id: str, language: str | None, model: str | None, text: str | None = None) -> bool:
     """Queue a new transcription of a media file. False when it has no sound."""
     media = find_media_file(media_id)
     if media is None:
@@ -406,7 +429,7 @@ def transcribe_media(media_id: str, language: str | None, model: str | None) -> 
         "segments": [], "status": "pending", "percent": 0, "error": None, "model": model,
         "job_id": media_id, "_cache_key": "__pending__",
     })
-    _start_transcription(media_id, media, language, model, media_id, cache_key)
+    _start_transcription(media_id, media, language, model, media_id, cache_key, text)
     return True
 
 
@@ -430,7 +453,7 @@ def store_extra_audio(file: UploadFile) -> ExtraAudioResponse:
     else:
         tmp.rename(final)
     try:
-        info = probe(final)
+        info = _probe_new(final)
     except Exception as exc:
         log.warning("extra_audio.unreadable name=%r err=%s", file.filename, exc)
         if not known:

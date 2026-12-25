@@ -13,7 +13,7 @@ import { Watermark } from "./Watermark";
 import { clock, Icon } from "./ui";
 
 export function wholeSource(m: Media): Placed[] {
-  const clip: Clip = { id: "source", media_id: m.id, in_sec: 0, out_sec: m.duration, volume: 1, frame: null };
+  const clip: Clip = { id: "source", media_id: m.id, in_sec: 0, out_sec: m.duration, volume: 1, frame: null, takes: [] };
   return [{ clip, firstFrame: 0, frames: 0, start: 0, end: m.duration }];
 }
 

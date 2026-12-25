@@ -290,7 +290,7 @@ export function EditStrip({ centred, showSound }: { centred: boolean; showSound:
           if (p) player.seek(p.start);
         });
       }}
-      output={output} showSound={showSound} linked={(id) => project.sources.find((s) => s.media_id === id)?.linked_tracks ?? []} />
+      output={output} showSound={showSound} source={(id) => project.sources.find((s) => s.media_id === id)} />
   );
 }
 
@@ -308,6 +308,7 @@ export function EditTools({ panels }: { panels: boolean }) {
         <Tool icon="text" label="Captions" onClick={tab("captions")} active={panel === "captions"} disabled={none} />
         <Tool icon="words" label="Words" onClick={tab("words")} active={panel === "words"} disabled={none} />
         <Tool icon="sound" label="Sound" onClick={tab("sound")} active={panel === "sound"} disabled={none} />
+        <Tool icon="takes" label="Takes" onClick={tab("takes")} active={panel === "takes"} disabled={none} />
       </>}
       <Tool icon="pauses" label="Pauses" onClick={tab("pauses")} active={panel === "pauses"} disabled={none} />
       <Tool icon="start" label="Start here" onClick={() => trimToHere("in")} disabled={none} id="trim-in-here" />

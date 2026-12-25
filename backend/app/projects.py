@@ -33,6 +33,8 @@ class Track(BaseModel):
     name: str | None = None
     duration: float | None = None
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    # Only for linked tracks: a time of the video plus this is the same moment of the track.
+    offset: float = 0.0
 
 
 class Source(BaseModel):
@@ -42,6 +44,12 @@ class Source(BaseModel):
     linked_tracks: list[Track] = Field(default_factory=list)
     # Whose words its captions show: "source" or the id of a linked track.
     caption_track: str = "source"
+    # Of the file's own sound. 0 when a separate microphone replaces it.
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+
+    def plain_sound(self, in_sec: float) -> bool:
+        """The one-file form can say how it sounds: linked tracks start with the clip."""
+        return self.volume == 1.0 and not any(t.offset or in_sec > 0 for t in self.linked_tracks)
 
 
 class Frame(BaseModel):
@@ -52,6 +60,19 @@ class Frame(BaseModel):
     zoom: float = Field(default=1.0, ge=1.0, le=8.0)
 
 
+class Take(BaseModel):
+    """Another recording that can stand in the place of a clip."""
+    media_id: str = Field(pattern=ID)
+    in_sec: float = Field(ge=0.0)
+    out_sec: float = Field(gt=0.0)
+
+    @model_validator(mode="after")
+    def _range(self) -> "Take":
+        if self.out_sec <= self.in_sec:
+            raise ValueError(f"take: out_sec {self.out_sec} <= in_sec {self.in_sec}")
+        return self
+
+
 class Clip(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     media_id: str = Field(pattern=ID)
@@ -60,6 +81,8 @@ class Clip(BaseModel):
     volume: float = Field(default=1.0, ge=0.0, le=4.0)
     # None: follow the canvas, as projects always did.
     frame: Frame | None = None
+    # The other takes; the one in use is the clip itself.
+    takes: list[Take] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _range(self) -> "Clip":
@@ -114,6 +137,9 @@ class Project(BaseModel):
             for clip in output.clips:
                 if clip.media_id not in known:
                     raise ValueError(f"clip {clip.id} uses media {clip.media_id}, which is not in the project")
+                for take in clip.takes:
+                    if take.media_id not in known:
+                        raise ValueError(f"a take of clip {clip.id} uses media {take.media_id}, which is not in the project")
         ids = [o.id for o in self.outputs]
         if len(ids) != len(set(ids)):
             raise ValueError("two outputs have the same id")
@@ -287,7 +313,7 @@ def to_state(project: Project) -> ProjectState | None:
     if len(output.clips) != 1 or source.media_id != project.id:
         return None
     clip = output.clips[0]
-    if clip.frame is not None or clip.volume != 1.0 or (source.linked_tracks and clip.in_sec > 0):
+    if clip.frame is not None or clip.volume != 1.0 or clip.takes or not source.plain_sound(clip.in_sec):
         return None
     media = read_media(source.media_id) or {}
     whole = clip.out_sec >= float(media.get("duration") or 0.0) - 1e-3

@@ -18,6 +18,8 @@ export type Plan = {
 };
 
 const DRIFT = 0.12;
+/** A voice this far from the lips is seen. */
+const LIPS = 0.09;
 
 class Deck {
   readonly el = document.createElement("video");
@@ -77,6 +79,18 @@ function setVolume(el: HTMLMediaElement, v: number, ctx: AudioContext | null, ga
   return gain;
 }
 
+/** `delay`: how long the last jump took, in seconds. Safari needs most of one, and the picture does not wait. */
+type Sound = { el: HTMLAudioElement; gain: GainNode | null; delay: number };
+
+function newSound(url: string): Sound {
+  const s: Sound = { el: new Audio(url), gain: null, delay: 0 };
+  let since = 0;
+  s.el.preload = "auto";
+  s.el.addEventListener("seeking", () => (since = performance.now()));
+  s.el.addEventListener("seeked", () => (s.delay = Math.min(1.5, (performance.now() - since) / 1000)));
+  return s;
+}
+
 class Player {
   private decks = [new Deck(), new Deck()];
   private front = 0;
@@ -85,7 +99,7 @@ class Player {
   private raf = 0;
   private unlocked = false;
   private ctx: AudioContext | null = null;
-  private sounds = new Map<string, { el: HTMLAudioElement; gain: GainNode | null }>();
+  private sounds = new Map<string, Sound>();
   private stage: HTMLElement | null = null;
 
   attach(stage: HTMLElement): () => void {
@@ -178,7 +192,12 @@ class Player {
     }
     this.arrange(front, p, m);
     front.el.style.visibility = m.is_audio_only ? "hidden" : "visible";
-    front.volume(plan.sourceVolume * p.clip.volume, this.ctx);
+    front.volume(plan.sourceVolume * (this.source(this.index)?.volume ?? 1) * p.clip.volume, this.ctx);
+  }
+
+  private source(i: number): Source | undefined {
+    const id = this.plan?.placed[i]?.clip.media_id;
+    return this.plan?.sources.find((s) => s.media_id === id);
   }
 
   private arrange(deck: Deck, p: Placed, m: Media): void {
@@ -226,8 +245,11 @@ class Player {
   private unlock(): void {
     const { plan } = this;
     const volumes = [
-      ...plan!.placed.map((p) => p.clip.volume * plan!.sourceVolume), ...plan!.tracks.map((t) => t.volume),
-      ...plan!.sources.flatMap((s) => s.linked_tracks.map((t) => t.volume)),
+      ...plan!.tracks.map((t) => t.volume),
+      ...plan!.placed.flatMap((p, i) => {
+        const s = this.source(i);
+        return [plan!.sourceVolume * (s?.volume ?? 1), ...(s?.linked_tracks ?? []).map((t) => t.volume)].map((v) => v * p.clip.volume);
+      }),
     ];
     if (!this.ctx && volumes.some((v) => v !== 0 && v !== 1)) {
       const Context = window.AudioContext ?? (window as any).webkitAudioContext;
@@ -296,22 +318,29 @@ class Player {
     const { time, playing } = usePlayer.getState();
     if (!plan) return;
     const p = plan.placed[this.index];
-    const linked = plan.sources.find((s) => s.media_id === p?.clip.media_id)?.linked_tracks ?? [];
-    const wanted = new Map<string, [Track, number]>();
-    for (const t of linked) wanted.set(t.id, [t, sourceTime(p, time)]);
-    for (const t of plan.tracks) wanted.set(t.id, [t, time]);
+    const linked = this.source(this.index)?.linked_tracks ?? [];
+    const wanted = new Map<string, [Track, number, number]>();
+    for (const t of linked) wanted.set(t.id, [t, sourceTime(p, time) + t.offset, t.volume * p.clip.volume]);
+    for (const t of plan.tracks) wanted.set(t.id, [t, time, t.volume]);
     for (const [id, s] of this.sounds) if (!wanted.has(id)) s.el.pause();
-    for (const [id, [track, at]] of wanted) {
+    for (const [id, [track, at, volume]] of wanted) {
       let s = this.sounds.get(id);
       if (!s) {
-        s = { el: new Audio(`/api/extra-audio/${id}`), gain: null };
-        s.el.preload = "auto";
+        s = newSound(`/api/extra-audio/${id}`);
         this.sounds.set(id, s);
       }
-      s.gain = setVolume(s.el, track.volume, this.ctx, s.gain);
-      const over = track.duration != null && at >= track.duration;
-      if (Math.abs(s.el.currentTime - at) > (jump ? 0.03 : DRIFT) && !s.el.seeking && !over) s.el.currentTime = at;
-      if (!playing || over) s.el.pause();
+      s.gain = setVolume(s.el, volume, this.ctx, s.gain);
+      const over = at < 0 || (track.duration != null && at >= track.duration);
+      const drift = linked.includes(track) ? LIPS : DRIFT;
+      let late = at - s.el.currentTime;
+      // A sound that is a little ahead waits for the picture. Any other distance takes a jump, and
+      // while playing the jump aims at where the picture will be by then.
+      if ((jump ? Math.abs(late) > 0.03 : late > drift || late < -2) && !s.el.seeking && !over) {
+        s.el.currentTime = playing ? at + s.delay : at;
+        late = at - s.el.currentTime;
+      }
+      const early = -late > (s.el.paused ? 0.01 : drift);
+      if (!playing || over || early) s.el.pause();
       else if (s.el.paused) void s.el.play().catch(() => {});
     }
   }

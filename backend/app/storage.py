@@ -57,7 +57,7 @@ def meta_path(video_id: str) -> Path:
 
 
 VIDEO_EXTS = ("mp4", "mov", "mkv", "webm", "avi", "gif")
-AUDIO_EXTS = ("mp3", "wav", "m4a", "ogg", "flac", "aac")
+AUDIO_EXTS = ("mp3", "wav", "m4a", "ogg", "flac", "aac", "webm")
 _ALLOWED_EXTS = VIDEO_EXTS + AUDIO_EXTS
 MIME_BY_EXT = {
     "mp4":  "video/mp4",

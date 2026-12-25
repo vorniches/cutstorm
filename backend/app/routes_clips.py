@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
-from . import clips_export, export_jobs, light, live, projects, renderer, silence, storage, timeline, ws
+from . import clips_export, export_jobs, light, live, projects, renderer, silence, storage, takes, timeline, ws
 from .ingest import transcribe_media, transcribe_tasks
 from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim, Word
 from .projects import Output, Project
@@ -182,6 +182,8 @@ class Transcript(BaseModel):
 class TranscribeMedia(BaseModel):
     language: str | None = None
     model: str | None = None
+    # What the recording should say. It is timed directly when the reader kept to it.
+    text: str | None = None
 
 
 class Pauses(BaseModel):
@@ -260,7 +262,38 @@ def put_transcript(media_id: str, req: Transcript) -> dict:
 async def post_transcribe(media_id: str, req: TranscribeMedia) -> dict:
     """Progress and segments go over /ws/progress/<media_id>."""
     validate_video_id(media_id)
-    return {"started": transcribe_media(media_id, req.language, req.model)}
+    return {"started": transcribe_media(media_id, req.language, req.model, req.text)}
+
+
+class Match(BaseModel):
+    """The words of a line, those of a recording, and moments of the line to find in it."""
+
+    line: list[Word]
+    recording: list[Word]
+    moments: list[float] = Field(default_factory=list)
+
+
+@router.post("/api/match")
+def post_match(req: Match) -> list[dict]:
+    """Every reading of the line in the recording, in order."""
+    return takes.match(req.line, req.recording, req.moments)
+
+
+class Microphone(BaseModel):
+    track: str
+
+
+@router.post("/api/media/{media_id}/microphone")
+def post_microphone(media_id: str, req: Microphone) -> dict:
+    """The `offset` of a sound recorded separately from this video."""
+    validate_video_id(media_id)
+    if not storage.EXTRA_ID_RE.match(req.track):
+        raise HTTPException(status_code=400, detail="invalid track id")
+    path, track = find_media_file(media_id), storage.find_extra_audio(req.track)
+    if path is None or track is None:
+        raise HTTPException(status_code=404, detail="file not found")
+    found = takes.offset_between(path, track) if probe(path).has_audio else None
+    return {"offset": 0.0, "sure": False} if found is None else {"offset": found[0], "sure": found[1]}
 
 
 @router.get("/api/media/{media_id}/loudness")
@@ -320,7 +353,7 @@ def _signature(project: Project, output: Output) -> str:
     """Changes when a new export of the output would look or sound different."""
     used = {c.media_id for c in output.clips}
     words = [[s.model_dump() for s in _transcripts(project)(m)] for m in sorted(used)] if output.captions.enabled else []
-    data = output.model_dump(exclude={"name", "even_volume"})
+    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes"}}})
     data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
     data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -342,7 +375,7 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
     if len(clips) != 1:
         return None
     clip, source = clips[0], project.source(clips[0].media_id)
-    if clip.frame is not None or clip.volume != 1.0 or (source.linked_tracks and clip.in_sec > 0):
+    if clip.frame is not None or clip.volume != 1.0 or not source.plain_sound(clip.in_sec):
         return None
     captions = output.captions
     own = captions.track == "clips"
