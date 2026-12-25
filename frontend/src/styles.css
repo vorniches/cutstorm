@@ -1,6 +1,6 @@
 /* A cutting room: dark neutral greys, small quiet type, panels parted by dark
  * seams, so that the picture is the only bright thing. Pages sit at the bottom of
- * a wide window. Colour has a meaning: amber is the playhead, what is chosen and
+ * a wide window. Colour has a meaning: acid yellow is the playhead, what is chosen and
  * what is being marked; blue is picture and green is sound on the strip. */
 @font-face { font-family: "Roboto UI"; font-weight: 100 900; font-stretch: 75% 100%; font-display: swap; src: url("./assets/fonts/roboto.woff2") format("woff2"); }
 
@@ -23,7 +23,7 @@
   --fg-muted: #92929b;
   --fg-dim: #74747e;
 
-  --signal: #f2a11f;
+  --signal: #d9f224;
   --picture: #4a7fae;
   --sound: #203c32;
   --wave: #67b391;
@@ -210,7 +210,7 @@ div.hint span { flex: 1; }
 .mark { position: absolute; top: 0; bottom: 0; background: rgb(74 127 174 / 0.35); border: 2px solid var(--picture); border-radius: var(--radius); }
 .mark span { position: absolute; left: 4px; right: 0; top: 2px; font-size: 10px; overflow: hidden; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 2px #000; }
 .mark.selected { border-color: var(--signal); z-index: 2; }
-.mark.open { background: rgb(242 161 31 / 0.35); border-color: var(--signal); pointer-events: none; }
+.mark.open { background: rgb(217 242 36 / 0.35); border-color: var(--signal); pointer-events: none; }
 .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--signal); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6); pointer-events: none; z-index: 4; }
 .playhead.fixed { left: 50%; bottom: auto; height: 72px; }
 .sorting .strip-content { visibility: hidden; }
