@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import cleanup, projects, storage
+from app import cleanup, projects, storage, ws
 from app.main import app
 from app.transcribe import probe
 
@@ -23,6 +23,7 @@ def data(tmp_path, monkeypatch):
     for name in ("uploads", "outputs"):
         (tmp_path / name).mkdir()
         monkeypatch.setattr(storage, f"{name.upper()}_DIR", tmp_path / name)
+    monkeypatch.setattr(ws, "_loop", None)  # an earlier test may have closed the server it belongs to
     return tmp_path
 
 
@@ -98,6 +99,20 @@ def sound(path: Path, tmp: Path) -> np.ndarray:
 def pitch(samples: np.ndarray) -> float:
     spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples))))
     return float(np.fft.rfftfreq(len(samples), 1 / 48000)[spectrum.argmax()])
+
+
+@pytest.mark.parametrize("watermark", [False, True])
+def test_colours_stay_as_they_are(client, data, watermark, overlay_page):
+    tagged = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709"]
+    a = media(data, "a" * 16, "-f", "lavfi", "-i", "color=c=0xCC9980:s=1080x1920:r=30:d=1", *tagged, "-c:v", "libx264")
+    out = {"id": OUT1, "clips": [clip(a, 0, 0.4), clip(a, 0.5, 1)], "watermark": watermark}
+    assert export(client, project([out]))[OUT1]["state"] == "done"
+
+    def planes(path):
+        return np.frombuffer(subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-vf", "crop=2:2:100:100", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"],
+            capture_output=True, check=True).stdout, np.uint8).astype(int)
+    assert abs(planes(storage.output_path(OUT1)) - planes(storage.find_media_file(a))).max() <= 2  # the encoder's own rounding
 
 
 def test_clips_of_different_files_become_one_video(client, data, tmp_path):

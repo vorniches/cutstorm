@@ -301,7 +301,9 @@ def render(
             source=inputs - 1 if sound is not None else None, source_volume=1.0,
             extras=extras, first_extra=inputs,
         )
-        picture = "[0:v][1:v]overlay=format=auto[v]" if overlay else "[0:v]null[v]"
+        # Raw frames carry no colour matrix. Untold, ffmpeg takes them for BT.601 and converts them.
+        picture = "[0:v]setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+        picture += "[p];[p][1:v]overlay=format=auto[v]" if overlay else "[v]"
         cmd += ["-filter_complex", ";".join(filter(None, [picture, audio_chain])), "-map", "[v]", *audio_args,
                 *h264_args(*target, fps), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                 # Counted, not "-shortest", which can drop the last frames.
