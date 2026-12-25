@@ -9,6 +9,7 @@ import type { Media, Output, Source, Track } from "../project/types";
 import type { Layer } from "./actions";
 import { holdAndMove } from "./hold";
 import { InsertRow } from "./Inserts";
+import { MoveRow } from "./Moves";
 import { clock, Icon } from "./ui";
 
 const HEIGHT = 56;
@@ -316,6 +317,7 @@ export function Strip(props: Props) {
             ))}
             {props.open != null && <OpenMark from={props.open} pps={pps} pad={pad} />}
           </div>
+          {props.layer && <MoveRow layer={props.layer} pps={pps} pad={pad} view={view} centred={centred} />}
           {props.layer && <InsertRow layer={props.layer} pps={pps} pad={pad} view={view} centred={centred}
             shift={(t) => (dragged >= 0 && t >= placed[dragged].start ? shift : 0)} />}
           {props.showSound && props.output && (
@@ -324,7 +326,7 @@ export function Strip(props: Props) {
           {!centred && <Playhead pps={pps} pad={pad} />}
         </div>
       </div>
-      {centred && !lift && <div className="playhead fixed" style={{ height: 72 + (props.layer?.inserts.length ? 30 : 0) + (props.layer?.effects.length ? 26 : 0) }} />}
+      {centred && !lift && <div className="playhead fixed" style={{ height: 72 + (props.layer?.moves.length ? 26 : 0) + (props.layer?.inserts.length ? 30 : 0) + (props.layer?.effects.length ? 26 : 0) }} />}
       {lift && <Sorting lift={lift} placed={placed} media={media} />}
       {centred && duration * pps > 2.5 * width && <Overview placed={placed} marks={marks} duration={duration} part={width / (duration * pps)} />}
       <div className="zoom">

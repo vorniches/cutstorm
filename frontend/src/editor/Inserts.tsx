@@ -1,12 +1,13 @@
 /** Pictures, videos and short sounds over the clips: on the video, on the strip, and their panel. */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { boxAt } from "../project/box";
 import { mediaUrl } from "../project/media";
 import { changeEffect, changeInsert, changePins, isPin, removeItem, samePin } from "../project/ops";
 import { wordsOf } from "../project/pins";
 import { player, usePlayer } from "../project/player";
 import { currentOutput, editOutput, gesture, report, set, useEditor } from "../project/store";
-import { laid, outputFps, placeEffects, placeInserts, transcriptOf, type Placed, type Shown } from "../project/timeline";
-import type { Insert, Media, Output, Pin } from "../project/types";
+import { frameNumber, laid, outputFps, placeEffects, placeInserts, placeMoves, pose, transcriptOf, type Placed, type Shown } from "../project/timeline";
+import type { Insert, Media, Motion, Output, Pin } from "../project/types";
 import { addEffects, addInserts, chooseItem, layerOf, pinNear, putInsert, type Layer } from "./actions";
 import { follow } from "./follow";
 import { holdAndMove } from "./hold";
@@ -21,7 +22,7 @@ export function useLayer(output: Output | null, placed: Placed[]): Layer {
   const { clips, inserts, effects } = output ?? { clips: [], inserts: [], effects: [] };
   return useMemo(() => {
     const fps = outputFps(clips, media as Record<string, Media>);
-    return { placed, inserts: placeInserts(placed, fps, inserts), effects: placeEffects(placed, fps, effects) };
+    return { placed, moves: placeMoves(placed), inserts: placeInserts(placed, fps, inserts), effects: placeEffects(placed, fps, effects) };
   }, [placed, clips, inserts, effects, media]);
 }
 
@@ -36,22 +37,45 @@ export function InsertLayer({ shown, target, background }: { shown: Shown[]; tar
   const near = usePlayer((s) => {
     if (s.peeking) return "";
     const t = Math.min(s.time, s.duration - 1e-3) + 1e-6;
-    return shown.map((x) => (t < x.start - EARLY || t >= x.end ? " " : t < x.start ? "-" : "+")).join("");
+    return shown.map((x) => (t < x.from - EARLY || t >= x.to ? " " : t < x.from ? "-" : "+")).join("");
   });
   return (
     <div className="inserts">
       {shown.map((x, n) => {
         const m = media[x.insert.media_id];
         if (!m || (near[n] ?? " ") === " ") return null;
-        const style = placeOf(x.insert, m, target);
-        const seen = near[n] === "+";
-        return (
-          <div key={x.insert.id} style={{ visibility: seen ? "visible" : "hidden" }} data-testid={seen ? "insert-shown" : undefined} data-item={x.insert.id}>
-            {x.insert.backdrop && <div className="insert-back" style={{ background }} />}
-            {m.picture ? <img src={mediaUrl(m)} alt="" draggable={false} style={style} /> : <InsertVideo x={x} m={m} style={style} />}
-          </div>
-        );
+        return <InsertItem key={x.insert.id} x={x} m={m} target={target} seen={near[n] === "+"} background={background} />;
       })}
+    </div>
+  );
+}
+
+function InsertItem({ x, m, target, seen, background }: { x: Shown; m: Media; target: [number, number]; seen: boolean; background: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const { insert } = x;
+  // Its motions change it with every frame, without React.
+  useLayoutEffect(() => {
+    const back = box.current!.querySelector<HTMLElement>(".insert-back");
+    const picture = box.current!.querySelector<HTMLElement>("img, video")!;
+    const rest = laid([m.width, m.height], target, insert.mode, insert.x, insert.y, insert.size);
+    const first = x.firstFrame - x.before;
+    const last = x.firstFrame + x.frames + x.after - 1;
+    let drawn = -1;
+    const draw = () => {
+      const n = Math.min(last, Math.max(first, frameNumber(x, usePlayer.getState().time)));
+      if (n === drawn) return;
+      drawn = n;
+      const p = pose(x, rest, target, n);
+      Object.assign(picture.style, boxAt(rest, p.rect, target), { opacity: String(p.shade) });
+      if (back) back.style.opacity = String(p.back);
+    };
+    draw();
+    return usePlayer.subscribe(draw);
+  });
+  return (
+    <div ref={box} style={{ visibility: seen ? "visible" : "hidden" }} data-testid={seen ? "insert-shown" : undefined} data-item={insert.id}>
+      {insert.backdrop && <div className="insert-back" style={{ background }} />}
+      {m.picture ? <img src={mediaUrl(m)} alt="" draggable={false} /> : <InsertVideo x={x} m={m} />}
     </div>
   );
 }
@@ -61,10 +85,10 @@ function placeOf(i: Insert, m: Media, target: [number, number]): React.CSSProper
   return { left: `${(x / target[0]) * 100}%`, top: `${(y / target[1]) * 100}%`, width: `${(w / target[0]) * 100}%`, height: `${(h / target[1]) * 100}%` };
 }
 
-function InsertVideo({ x, m, style }: { x: Shown; m: Media; style: React.CSSProperties }) {
+function InsertVideo({ x, m }: { x: Shown; m: Media }) {
   const ref = useRef<HTMLVideoElement>(null);
   const { in_sec, volume } = x.insert;
-  const { start, end } = x;
+  const { from: start, to: end } = x;
   useEffect(() => {
     const el = ref.current!;
     el.muted = volume === 0;
@@ -100,7 +124,7 @@ function InsertVideo({ x, m, style }: { x: Shown; m: Media; style: React.CSSProp
       el.pause();
     };
   }, [in_sec, volume, start, end]);
-  return <video ref={ref} src={mediaUrl(m)} playsInline preload="auto" disablePictureInPicture style={style} />;
+  return <video ref={ref} src={mediaUrl(m)} playsInline preload="auto" disablePictureInPicture />;
 }
 
 /** Drag the chosen insert over the video. */
@@ -202,7 +226,9 @@ export function InsertRow({ layer, pps, pad, view, centred, shift }: {
                 data-item={insert.id} data-testid="insert-bar" onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => !(e.target as HTMLElement).closest(".handle") && hold(e, insert.id, x.start, [insert.start, ...(isPin(insert.end) ? [insert.end] : [])], x.end - x.start)}
                 onClick={tap(insert.id, x.start)}>
-                <div>{m && (m.picture ? <img src={mediaUrl(m)} alt="" draggable={false} /> : <Thumb m={m} t={insert.in_sec} />)}<span className="cut-off">{insert.name ?? "Insert"}</span></div>
+                {x.before > 0 && <i className="way in" style={{ width: (x.start - x.from) * pps }} />}
+                {x.after > 0 && <i className="way out" style={{ width: (x.to - x.end) * pps }} />}
+                <div className="insert-body">{m && (m.picture ? <img src={mediaUrl(m)} alt="" draggable={false} /> : <Thumb m={m} t={insert.in_sec} />)}<span className="cut-off">{insert.name ?? "Insert"}</span></div>
                 {on && (["in", "out"] as const).map((edge) => (
                   <div key={edge} className={`handle ${edge}`} data-testid={`insert-${edge}`} onPointerDown={(e) => pull(e, x, edge)} onClick={(e) => e.stopPropagation()} />
                 ))}
@@ -231,7 +257,7 @@ export function InsertRow({ layer, pps, pad, view, centred, shift }: {
 // ---------- the panel ----------
 
 /** The word at a pinned moment, to see whether it is the right one. */
-function useWordAt(): (p: Pin) => string | null {
+export function useWordAt(): (p: Pin) => string | null {
   const project = useEditor((s) => s.project)!;
   const output = useEditor(currentOutput)!;
   const transcripts = useEditor((s) => s.transcripts);
@@ -301,6 +327,23 @@ export function InsertsPanel({ placed }: { placed: Placed[] }) {
   );
 }
 
+const MOTIONS = [["none", "at once"], ["fade", "fades"], ["fly", "flies"], ["zoom", "zooms"]] as const;
+const SIDES = [["left", "Left"], ["right", "Right"], ["top", "Top"], ["bottom", "Bottom"]] as const;
+
+function MotionChoice({ id, label, value, onChange }: { id: string; label: string; value: Motion | null; onChange: (m: Motion | null) => void }) {
+  return (
+    <div className="stack">
+      <div><span className="hint">{label}</span>
+        <Choice id={id} value={value?.kind ?? "none"} options={MOTIONS}
+          onChange={(kind) => onChange(kind === "none" ? null : { duration: 0.4, side: "right", ...value, kind })} />
+      </div>
+      {value?.kind === "fly" && <Choice id={`${id}-side`} value={value.side} options={SIDES} onChange={(side) => onChange({ ...value, side })} />}
+      {value && <Slider label={`${label} in`} id={`${id}-time`} value={value.duration} min={0.1} max={2} step={0.05} show={`${value.duration.toFixed(2)} s`}
+        onChange={(duration) => onChange({ ...value, duration })} />}
+    </div>
+  );
+}
+
 function Chosen({ layer, run, busy }: { layer: Layer; run: (work: Promise<void>) => void; busy: boolean }) {
   const output = useEditor(currentOutput)!;
   const itemId = useEditor((s) => s.itemId);
@@ -352,6 +395,9 @@ function Chosen({ layer, run, busy }: { layer: Layer; run: (work: Promise<void>)
       <Slider label="Size" id="insert-size" value={i.size} min={0.1} max={3} step={0.01} show={`${Math.round(i.size * 100)} %`} onChange={(size) => change({ size })} />
       <p className="hint">Drag it over the video to move it.</p>
       <Toggle label="Hide the video behind it" id="insert-backdrop" value={i.backdrop} onChange={(backdrop) => change({ backdrop })} />
+      <MotionChoice id="insert-enter" label="Arrives" value={i.enter} onChange={(enter) => change({ enter })} />
+      <MotionChoice id="insert-leave" label="Leaves" value={i.leave} onChange={(leave) => change({ leave })} />
+      <Slider label="Grows slowly by" id="insert-push" value={i.push} min={0} max={0.3} step={0.01} show={i.push ? `${Math.round(i.push * 100)} %` : "off"} onChange={(push) => change({ push })} />
       {m && !m.picture && <>
         {m.has_audio && <Slider label="Its sound" id="insert-volume" value={i.volume} min={0} max={1} step={0.05} show={i.volume ? `${Math.round(i.volume * 100)} %` : "off"} onChange={(volume) => change({ volume })} />}
         <Slider label="Plays from" id="insert-in" value={i.in_sec} min={0} max={Math.max(0.1, m.duration - 0.1)} step={0.05} show={clock(i.in_sec, true)} onChange={(in_sec) => change({ in_sec })} />

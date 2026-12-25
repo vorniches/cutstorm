@@ -5,10 +5,10 @@ import type { CustomCrop, Position, Size } from "../captions/types";
 import { player, usePlayer } from "../project/player";
 import { useUploads } from "../project/media";
 import { currentOutput, editOutput, set, useEditor } from "../project/store";
-import { changeClip } from "../project/ops";
+import { changeFrame } from "../project/ops";
 import { frameOf, outputCaptions, placeOutput, pictureOf, targetSize, type Placed, type ShownSegment } from "../project/timeline";
 import type { Clip, Media, Output } from "../project/types";
-import { chosenClip } from "./actions";
+import { chosenFrame, seekArrival } from "./actions";
 import { follow } from "./follow";
 import { InsertLayer, InsertMover, useLayer } from "./Inserts";
 import { LiveFrame } from "./Live";
@@ -16,7 +16,7 @@ import { Watermark } from "./Watermark";
 import { clock, Icon } from "./ui";
 
 export function wholeSource(m: Media): Placed[] {
-  const clip: Clip = { id: "source", media_id: m.id, in_sec: 0, out_sec: m.duration, volume: 1, frame: null, takes: [] };
+  const clip: Clip = { id: "source", media_id: m.id, in_sec: 0, out_sec: m.duration, volume: 1, frame: null, moves: [], takes: [] };
   return [{ clip, firstFrame: 0, frames: 0, start: 0, end: m.duration }];
 }
 
@@ -151,15 +151,17 @@ function Caption({ output, shown, scale, target }: { output: Output; shown: Show
 function Mover({ output, target, scale }: { output: Output; target: [number, number]; scale: number }) {
   return (
     <div className="mover" data-testid="mover" onPointerDown={(e) => {
-      const clip = chosenClip();
-      const m = clip && useEditor.getState().media[clip.media_id];
-      if (!clip || !m) return;
-      const f = frameOf(output.canvas, clip, m, target);
+      const chosen = chosenFrame();
+      const m = chosen && useEditor.getState().media[chosen.clip.media_id];
+      if (!chosen || !m) return;
+      const { clip, at, move } = chosen;
+      const f = move?.frame ?? frameOf(output.canvas, clip, m, target);
       const { rect: [, , w, h] } = pictureOf(output.canvas, { ...clip, frame: f }, m, target);
       follow(e, (dx, dy) => {
+        seekArrival();
         const x = w > target[0] + 1 ? clamp(f.x - (dx / scale / (w - target[0])) * 100, 0, 100) : f.x;
         const y = h > target[1] + 1 ? clamp(f.y - (dy / scale / (h - target[1])) * 100, 0, 100) : f.y;
-        editOutput((o) => changeClip(o, clip.id, { frame: { ...f, x, y } }));
+        editOutput((o) => changeFrame(o, clip, at, { ...f, x, y }));
       }, () => player.toggle());
     }} />
   );

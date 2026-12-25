@@ -22,6 +22,19 @@ export type Source = {
 /** How a clip sits in the canvas; x and y (0..100) say which part stays visible. */
 export type Frame = { mode: "fill" | "fit"; x: number; y: number; zoom: number };
 
+/** A move of the frame, from wherever it is at that moment. */
+export type Move = {
+  id: string;
+  /** When it begins, as a time in the source. */
+  at: number;
+  /** In seconds; 0 is a jump. "next": until the next move begins, or the clip ends. */
+  duration: number | "next";
+  /** Where it arrives. */
+  frame: Frame;
+  curve: "smooth" | "out" | "linear";
+  check: boolean;
+};
+
 /** Another recording that can stand in the place of a clip. */
 export type Take = { media_id: string; in_sec: number; out_sec: number };
 
@@ -32,6 +45,8 @@ export type Clip = {
   out_sec: number;
   volume: number;
   frame: Frame | null;
+  /** What the frame does from there on. Moves before `in_sec` have already happened. */
+  moves: Move[];
   /** The other takes; the one in use is the clip itself. */
   takes: Take[];
 };
@@ -47,6 +62,9 @@ export type Captions = {
 
 /** A moment of a clip as a time in its source, so cutting around it does not move it. */
 export type Pin = { clip: string; at: number };
+
+/** How an insert comes into the picture or leaves it. */
+export type Motion = { kind: "fade" | "fly" | "zoom"; duration: number; side: "left" | "right" | "top" | "bottom" };
 
 /** A picture or a video over the clips. */
 export type Insert = {
@@ -66,6 +84,11 @@ export type Insert = {
   y: number;
   /** The clips are not seen around it. */
   backdrop: boolean;
+  /** It has arrived at `start` and begins to leave at `end`: the motions lie outside of the two. */
+  enter: Motion | null;
+  leave: Motion | null;
+  /** By how much it grows while it is seen. */
+  push: number;
   /** Its word was missing in a new take: somebody should look where it is now. */
   check: boolean;
 };

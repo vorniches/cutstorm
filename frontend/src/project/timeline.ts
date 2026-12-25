@@ -1,7 +1,7 @@
 /** The same as backend/app/timeline.py, for the preview. Both are tested against
  * backend/tests/cases/timeline_cases.json. */
 import type { CanvasConfig, Segment, Word } from "../captions/types";
-import type { Clip, Effect, Frame, Insert, Media, Output, Pin, Project } from "./types";
+import type { Clip, Effect, Frame, Insert, Media, Move, Output, Pin, Project } from "./types";
 
 export type Fps = [number, number];
 export type Placed = { clip: Clip; firstFrame: number; frames: number; start: number; end: number };
@@ -74,8 +74,12 @@ export function framed(
   return [(tw - w) * (w > tw ? x / 100 : 0.5), (th - h) * (h > th ? y / 100 : 0.5), w, h];
 }
 
-/** An insert on the timeline of the output. */
-export type Shown = { insert: Insert; firstFrame: number; frames: number; start: number; end: number };
+/** An insert on the timeline of the output. `before` and `after` are the frames of its motions, outside of `frames`;
+ * `from` and `to` are the times with them. */
+export type Shown = {
+  insert: Insert; firstFrame: number; frames: number; start: number; end: number;
+  fps: Fps; before: number; after: number; from: number; to: number;
+};
 
 /** Finds pinned moments in the output. */
 class Pins {
@@ -113,7 +117,13 @@ class Pins {
       } else last = start.at < clip.out_sec ? first + this.frames(end - Math.max(0, clip.in_sec - start.at)) : first;
       last = Math.min(last, this.total);
       const time = (n: number) => (n * this.fps[1]) / this.fps[0];
-      return last > first ? [{ insert, firstFrame: first, frames: last - first, start: time(first), end: time(last) }] : [];
+      if (last <= first) return [];
+      const before = Math.min(this.frames(insert.enter?.duration ?? 0), first);
+      const after = Math.min(this.frames(insert.leave?.duration ?? 0), this.total - last);
+      return [{
+        insert, firstFrame: first, frames: last - first, start: time(first), end: time(last),
+        fps: this.fps, before, after, from: time(first - before), to: time(last + after),
+      }];
     });
   }
 
@@ -221,6 +231,81 @@ export function clipAt(placed: Placed[], t: number): number {
   return i < 0 ? placed.length - 1 : i;
 }
 
+const eased = (curve: Move["curve"], x: number): number => {
+  const p = Math.min(Math.max(x, 0), 1);
+  if (curve === "smooth") return p * p * p * (p * (6 * p - 15) + 10);
+  return curve === "out" ? 1 - (1 - p) ** 3 : p;
+};
+
+export const movesOf = (clip: Clip): Move[] => [...clip.moves].sort((a, b) => a.at - b.at);
+
+/** How long a move of a clip takes. */
+export function lengthOf(clip: Clip, m: Move): number {
+  if (m.duration !== "next") return m.duration;
+  const moves = movesOf(clip);
+  const after = moves[moves.indexOf(m) + 1];
+  return Math.max(0, (after ? Math.min(after.at, clip.out_sec) : clip.out_sec) - m.at);
+}
+
+/** A move on the timeline of the output. */
+export type PlacedMove = { clip: Clip; move: Move; start: number; end: number };
+
+/** The moves that begin in what is seen of the clips. */
+export const placeMoves = (placed: Placed[]): PlacedMove[] => placed.flatMap((p) =>
+  movesOf(p.clip).filter((m) => m.at >= p.clip.in_sec - 1e-3 && m.at < p.clip.out_sec).map((move) => {
+    const start = p.start + move.at - p.clip.in_sec;
+    return { clip: p.clip, move, start, end: Math.min(p.end, start + lengthOf(p.clip, move)) };
+  }));
+
+/** Where the picture of a clip lies at a time of its source; `rectOf` says it for a frame that stands still. */
+export function camera(clip: Clip, rectOf: (f: Frame | null) => Rect): (t: number) => Rect {
+  const stages: { at: number; long: number; from: Rect; to: Rect; curve: Move["curve"] }[] = [];
+  const base = rectOf(clip.frame);
+  const at = (t: number): Rect => {
+    for (let i = stages.length - 1; i >= 0; i--) {
+      const s = stages[i];
+      if (t < s.at - 1e-6) continue;
+      const k = s.long > 0 ? eased(s.curve, (t - s.at) / s.long) : 1;
+      return s.from.map((v, n) => v + (s.to[n] - v) * k) as Rect;
+    }
+    return base;
+  };
+  for (const m of movesOf(clip)) stages.push({ at: m.at, long: lengthOf(clip, m), from: at(m.at), to: rectOf(m.frame), curve: m.curve });
+  return at;
+}
+
+/** The move the frame of a clip is in, or is left by, at a time of its source. None: it is the clip's own frame. */
+export const moveAt = (clip: Clip, t: number): Move | undefined => movesOf(clip).filter((m) => m.at <= t + 1e-6).pop();
+
+/** An insert that rests at `rect`, in frame `n` of the output: where it is, how opaque it is, and how much of the
+ * clips its backdrop hides. */
+export function pose(s: Shown, rect: Rect, target: [number, number], n: number): { rect: Rect; shade: number; back: number } {
+  let [left, top, w, h] = rect;
+  let [shade, back] = [1, 1];
+  const { enter, leave, push } = s.insert;
+  const around = (k: number) => {
+    [left, top, w, h] = [left + (w * (1 - k)) / 2, top + (h * (1 - k)) / 2, w * k, h * k];
+  };
+  for (const [motion, gone] of [[enter, s.firstFrame - n], [leave, n - (s.firstFrame + s.frames - 1)]] as const) {
+    if (!motion || gone <= 0) continue;
+    const p = Math.max(0, 1 - gone / (round((motion.duration * s.fps[0]) / s.fps[1]) + 1));
+    const there = eased("out", p);
+    if (motion.kind === "fly") {
+      if (motion.side === "left" || motion.side === "right") left += (1 - there) * (motion.side === "right" ? target[0] - left : -left - w);
+      else top += (1 - there) * (motion.side === "bottom" ? target[1] - top : -top - h);
+    } else if (motion.kind === "zoom") {
+      around(0.6 + 0.4 * there);
+      shade *= there;
+    } else shade *= p;
+    back *= motion.kind === "fade" ? p : there;
+  }
+  if (push) around(1 + (push * (n - s.firstFrame + s.before)) / Math.max(1, s.before + s.frames + s.after - 1));
+  return { rect: [left, top, w, h], shade, back };
+}
+
+/** The frame of the output that is seen at a time. */
+export const frameNumber = (s: Shown, t: number): number => Math.floor((t * s.fps[0]) / s.fps[1] + 1e-3);
+
 /** The moment of a clip that is at `t`. On a cut, an end belongs to the clip before it. */
 export function pinAt(placed: Placed[], t: number, ends = false): Pin {
   const i = ends ? placed.findIndex((p) => t <= p.end + 1e-6) : clipAt(placed, Math.max(0, t));
@@ -243,4 +328,12 @@ export function outputCaptions(
 ): ShownSegment[] {
   if (output.captions.track === "clips") return captions(placed, (id) => transcriptOf(project, transcripts, id));
   return (project.track_segments[output.captions.track] ?? []).map((s, index) => ({ ...s, clip: "", index }));
+}
+
+/** Where the picture of a clip lies at a time of its source, and where it lies at rest. */
+export function pictureAt(canvas: CanvasConfig, clip: Clip, media: Media, target: [number, number], t: number): Picture & { rest: Rect } {
+  const still = pictureOf(canvas, clip, media, target);
+  if (!clip.moves.length) return { ...still, rest: still.rect };
+  const rect = camera(clip, (frame) => pictureOf(canvas, { ...clip, frame }, media, target).rect)(t);
+  return { rect, clip: null, rest: still.rect };
 }

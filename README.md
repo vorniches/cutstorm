@@ -286,6 +286,34 @@ In the project file they belong to an output, next to its `clips`:
 
 Pictures are sent to `POST /api/pictures` (form field `file`), videos are uploaded like any other, a live page can be an insert as well, and sounds go to `POST /api/extra-audio`. Files used only as inserts need not be in `sources`. A clip that repeats for the length of a sound cannot have inserts.
 
+An insert can also come and go in motion. In the panel, choose how it arrives and leaves, and by how much it grows while it is seen:
+
+```json
+{"enter": {"kind": "fly", "side": "right", "duration": 0.4}, "leave": {"kind": "fade", "duration": 0.4}, "push": 0.05}
+```
+
+- `kind` is `"fade"`, `"fly"` (from or to a `side`: `"left"`, `"right"`, `"top"`, `"bottom"`) or `"zoom"`. `null` is a hard cut.
+- `start` is when the insert has arrived, and `end` is when it begins to leave. The motions lie outside of the two, so a sound on `start` falls on the landing.
+- `push` 0.05 makes it grow by 5 % from its first frame to its last.
+
+### Moves of the frame
+
+The frame of a clip can move: a punch in on a word, a slow push, a jump back. In Edit, open Frame, put the playhead on a word and choose Punch in, Slow push or New move. Zoom and place then set where the move arrives. Moves have a row of their own on the strip, and a sound on the start or the end of one goes along when it is dragged. Like inserts, they go to the same words when the clip gets another take.
+
+```json
+{"id": "c4", "media_id": "…", "in_sec": 10, "out_sec": 30, "frame": null, "moves": [
+  {"id": "m1", "at": 12.4, "duration": 0.45, "curve": "smooth", "frame": {"mode": "fill", "x": 40, "y": 30, "zoom": 1.4}},
+  {"id": "m2", "at": 15, "duration": "next", "curve": "linear", "frame": {"mode": "fill", "x": 40, "y": 30, "zoom": 1.48}}
+]}
+```
+
+- `at` is when the move begins, as a time in the file of the clip. It starts from wherever the frame is at that moment and ends at its own `frame`.
+- `duration` is in seconds. 0 is a jump, and `"next"` lasts until the next move begins, or the clip ends.
+- `curve` is `"smooth"`, `"out"` (a fast start) or `"linear"`.
+- Moves before `in_sec` have already happened. Both parts of a split clip keep all of them, so the cut is not seen.
+
+A clip with moves is drawn with a precision of parts of a pixel, which takes longer to export. The other clips are exported as fast as before.
+
 ### Timing a known text
 
 When the words of a recording are known, for example a voice-over read from a script, they can be timed without transcribing. Upload the recording to `POST /api/extra-audio` (form field `file`), then call `POST /api/transcribe-extra` with the form fields:

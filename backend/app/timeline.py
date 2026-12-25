@@ -10,7 +10,7 @@ from fractions import Fraction
 from typing import Callable
 
 from .models import Segment, Word
-from .projects import Clip, Effect, Insert, Pin
+from .projects import Clip, Effect, Frame, Insert, Pin
 
 # Clips this close together show the source without a cut.
 JOIN_EPS = 1e-3
@@ -37,12 +37,19 @@ def continues(a: Clip, b: Clip) -> bool:
     return a.media_id == b.media_id and abs(a.out_sec - b.in_sec) <= JOIN_EPS
 
 
+def _same_look(a: Clip, b: Clip) -> bool:
+    """One picture could show both. A move "until the end" ends in each clip by itself."""
+    def moves(c: Clip) -> list[dict]:
+        return [m.model_dump(exclude={"id", "check"}) for m in c.moves]
+    return a.volume == b.volume and a.frame == b.frame and moves(a) == moves(b) and all(m.duration != "next" for m in a.moves)
+
+
 def merged(clips: list[Clip]) -> list[Clip]:
     """Clips that only a split separates, put back together."""
     out: list[Clip] = []
     for clip in clips:
         last = out[-1] if out else None
-        if last and continues(last, clip) and last.volume == clip.volume and last.frame == clip.frame:
+        if last and continues(last, clip) and _same_look(last, clip):
             out[-1] = last.model_copy(update={"out_sec": clip.out_sec})
         else:
             out.append(clip)
@@ -65,6 +72,18 @@ class Shown:
     insert: Insert
     first_frame: int
     frames: int
+    fps: Fraction
+    # Frames of its motions that there is room for, outside of `frames`.
+    before: int = 0
+    after: int = 0
+
+    @property
+    def begin(self) -> int:
+        return self.first_frame - self.before
+
+    @property
+    def count(self) -> int:
+        return self.before + self.frames + self.after
 
 
 class Pins:
@@ -107,7 +126,8 @@ class Pins:
                 last = first + round(Fraction(left) * p.fps) if i.start.at < clip.out_sec else first
             last = min(last, self._total)
             if last > first:
-                out.append(Shown(i, first, last - first))
+                before, after = (round(Fraction(m.duration) * p.fps) if m else 0 for m in (i.enter, i.leave))
+                out.append(Shown(i, first, last - first, p.fps, min(before, first), min(after, self._total - last)))
         return out
 
     def effects(self, effects: list[Effect]) -> list[tuple[Effect, float]]:
@@ -173,3 +193,64 @@ def laid(
     scale = (max if mode == "fill" else min)(tw / sw, th / sh) * size
     w, h = sw * scale, sh * scale
     return (tw - w) * x / 100, (th - h) * y / 100, w, h
+
+
+Rect = tuple[float, float, float, float]
+
+
+def eased(curve: str, p: float) -> float:
+    p = min(max(p, 0.0), 1.0)
+    if curve == "smooth":
+        return p * p * p * (p * (6 * p - 15) + 10)
+    if curve == "out":
+        return 1 - (1 - p) ** 3
+    return p
+
+
+def camera(clip: Clip, rect_of: Callable[[Frame | None], Rect]) -> Callable[[float], Rect]:
+    """Where the picture of a clip lies at a time of its source; `rect_of` says it for a frame that stands still."""
+    base = rect_of(clip.frame)
+    stages: list[tuple[float, float, Rect, Rect, str]] = []
+
+    def at(t: float) -> Rect:
+        for start, long, a, b, curve in reversed(stages):
+            if t >= start - 1e-6:
+                k = eased(curve, (t - start) / long) if long > 0 else 1.0
+                return tuple(x + (y - x) * k for x, y in zip(a, b))
+        return base
+
+    moves = sorted(clip.moves, key=lambda m: m.at)
+    for m, after in zip(moves, [*moves[1:], None]):
+        until = min(after.at, clip.out_sec) if after else clip.out_sec
+        stages.append((m.at, until - m.at if m.duration == "next" else m.duration, at(m.at), rect_of(m.frame), m.curve))
+    return at
+
+
+def pose(s: Shown, rect: Rect, target: tuple[int, int], n: int) -> tuple[Rect, float, float]:
+    """An insert that rests at `rect`, in frame `n` of the output: where it is, how opaque it is,
+    and how much of the clips its backdrop hides."""
+    i = s.insert
+    left, top, w, h = rect
+    shade = back = 1.0
+    for motion, gone in ((i.enter, s.first_frame - n), (i.leave, n - (s.first_frame + s.frames - 1))):
+        if motion is None or gone <= 0:
+            continue
+        p = max(0.0, 1 - gone / (round(Fraction(motion.duration) * s.fps) + 1))
+        there = eased("out", p)
+        if motion.kind == "fly":
+            away = 1 - there
+            if motion.side in ("left", "right"):
+                left += away * (target[0] - left if motion.side == "right" else -left - w)
+            else:
+                top += away * (target[1] - top if motion.side == "bottom" else -top - h)
+        elif motion.kind == "zoom":
+            k = 0.6 + 0.4 * there
+            left, top, w, h = left + w * (1 - k) / 2, top + h * (1 - k) / 2, w * k, h * k
+            shade *= there
+        else:
+            shade *= p
+        back *= p if motion.kind == "fade" else there
+    if i.push:
+        k = 1 + i.push * (n - s.begin) / max(1, s.count - 1)
+        left, top, w, h = left + w * (1 - k) / 2, top + h * (1 - k) / 2, w * k, h * k
+    return (left, top, w, h), shade, back

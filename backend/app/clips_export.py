@@ -28,7 +28,8 @@ from .export_jobs import ExportJob
 from .ffmpeg_graph import audio_mix, to_sdr
 from .inserts import InsertLayer, fit_steps
 from .models import Canvas, Segment
-from .projects import Clip, Effect, Output, Project, Track
+from .moving import moving_steps
+from .projects import Clip, Effect, Frame, Output, Project, Track
 from .storage import find_export_file, find_extra_audio
 from .timeline import Placed, Shown
 from .transcribe import ProbeInfo, probe
@@ -56,24 +57,43 @@ def output_fps(infos: list[ProbeInfo]) -> Fraction:
     return max(rates, default=Fraction(30))
 
 
+def _still_rect(canvas: Canvas, size: tuple[int, int], target: tuple[int, int], frame: Frame | None) -> timeline.Rect:
+    """Where all of the source picture lies in the output when the frame does not move."""
+    w, h = size
+    if frame is not None:
+        return timeline.framed(size, target, frame.mode, frame.x, frame.y, frame.zoom)
+    if canvas.mode == "custom":
+        c = canvas.custom
+        left, top, cw, _ = timeline.framed((w * c.w_pct / 100, h * c.h_pct / 100), target, "fit", 50, 50, 1)
+        k = cw / (w * c.w_pct / 100)
+        return left - w * c.x_pct / 100 * k, top - h * c.y_pct / 100 * k, w * k, h * k
+    # Without a frame of its own a wide picture is cropped and a narrow one gets bars.
+    wide = w * target[1] > h * target[0]
+    x, y = ANCHORS.get(canvas.crop_anchor, (50.0, 50.0)) if wide else (50.0, 50.0)
+    return timeline.framed(size, target, "fill" if wide else "fit", x, y, 1)
+
+
+def moving_filter(canvas: Canvas, p: Placed, info: ProbeInfo, target: tuple[int, int]) -> str:
+    """The same as `clip_filter` for a clip whose frame moves."""
+    size = info.width, info.height
+    at = timeline.camera(p.clip, lambda frame: _still_rect(canvas, size, target, frame))
+    rects = [at(p.clip.in_sec + float(n / p.fps)) for n in range(p.frames)]
+    steps = moving_steps(size, rects, target, hex_to_ffmpeg_color(canvas.bg_color))
+    return ",".join([*(to_sdr() if info.hdr else []), *steps, "setsar=1", "format=yuv420p"])
+
+
 def clip_filter(canvas: Canvas, clip: Clip, info: ProbeInfo, target: tuple[int, int]) -> str:
     """Filters that bring the source picture of a clip into the output frame."""
     steps: list[str] = []
     w, h = info.width, info.height
-    mode, x, y, zoom = "fit", 50.0, 50.0, 1.0
-    if clip.frame is not None:
-        mode, x, y, zoom = clip.frame.mode, clip.frame.x, clip.frame.y, clip.frame.zoom
-    elif canvas.mode == "custom":
+    if clip.frame is None and canvas.mode == "custom":
         c = canvas.custom
         cw, ch = max(2, round(w * c.w_pct / 100)), max(2, round(h * c.h_pct / 100))
         steps.append(f"crop={cw}:{ch}:{round(w * c.x_pct / 100)}:{round(h * c.y_pct / 100)}:exact=1")
-        w, h = cw, ch
-    elif w * target[1] > h * target[0]:
-        # Without a frame of its own a wide picture is cropped and a narrow one gets bars.
-        mode = "fill"
-        x, y = ANCHORS.get(canvas.crop_anchor, (50.0, 50.0))
-
-    fitted, (out_w, out_h) = fit_steps((w, h), timeline.framed((w, h), target, mode, x, y, zoom), target)
+        rect, w, h = timeline.framed((cw, ch), target, "fit", 50, 50, 1), cw, ch
+    else:
+        rect = _still_rect(canvas, (w, h), target, clip.frame)
+    fitted, (out_w, out_h) = fit_steps((w, h), rect, target)
     steps += fitted
     if (out_w, out_h) != target:
         steps.append(
@@ -129,7 +149,8 @@ class PictureFeed:
             chain = "format=yuv420p"
         else:
             cmd += ["-ss", f"{p.clip.in_sec:.6f}", "-i", str(path), "-map", "0:v:0"]
-            chain = f"fps={p.fps}:start_time=0," + clip_filter(self.canvas, p.clip, info, self.target)
+            fitted = moving_filter(self.canvas, p, info, self.target) if p.clip.moves else clip_filter(self.canvas, p.clip, info, self.target)
+            chain = f"fps={p.fps}:start_time=0,{fitted}"
         return [*cmd, "-vf", chain, "-frames:v", str(p.frames), "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
 
     def _clip(self, p: Placed, pipe) -> None:
@@ -250,13 +271,13 @@ def build_sound(
 
     for s in over:
         i, fps = s.insert, placed[0].fps
-        samples = np.array(_decode(media[i.media_id][0], i.in_sec, i.in_sec + float(s.frames / fps), folder, job))
+        samples = np.array(_decode(media[i.media_id][0], i.in_sec, i.in_sec + float(s.count / fps), folder, job))
         fade = min(FADE, len(samples) // 2)
         if fade:
             ramp = np.linspace(0, 1, fade)[:, None]
             samples[:fade] = samples[:fade] * ramp
             samples[-fade:] = samples[-fade:] * ramp[::-1]
-        add(samples, round(Fraction(s.first_frame) / fps * RATE), i.volume)
+        add(samples, round(Fraction(s.begin) / fps * RATE), i.volume)
     decoded: dict[str, np.ndarray] = {}
     for e, start in effects:
         if e.track_id not in decoded:

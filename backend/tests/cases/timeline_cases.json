@@ -124,5 +124,40 @@
     {"name": "a page fits into a wide frame", "args": [[1000, 2000], [1920, 1080], "fit", 50, 50, 1], "rect": [690, 0, 540, 1080]},
     {"name": "fills it, seen from the top", "args": [[1000, 2000], [1920, 1080], "fill", 50, 0, 1], "rect": [0, 0, 1920, 3840]},
     {"name": "small in the corner", "args": [[1920, 1080], [1920, 1080], "fit", 100, 0, 0.25], "rect": [1440, 0, 480, 270]}
+  ],
+  "camera": [
+    {"name": "stays, moves and stays", "size": [1920, 1080], "target": [1920, 1080],
+     "clip": {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 10, "frame": null, "moves": [
+       {"id": "m", "at": 2, "duration": 1, "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 100, "zoom": 2}}]},
+     "at": [[0, [0, 0, 1920, 1080]], [2, [0, 0, 1920, 1080]], [2.5, [0, -540, 2880, 1620]], [3, [0, -1080, 3840, 2160]], [9, [0, -1080, 3840, 2160]]]},
+    {"name": "the next one starts from where the last one is", "size": [1000, 1000], "target": [1000, 1000],
+     "clip": {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 10, "frame": null, "moves": [
+       {"id": "n", "at": 3, "duration": 0, "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 1}},
+       {"id": "m", "at": 2, "duration": 2, "curve": "smooth", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 2}},
+       {"id": "o", "at": 2.5, "duration": 0.2, "curve": "out", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 4}}]},
+     "at": [[2.4999, [0, 0, 1103.43, 1103.43]], [2.6, [0, 0, 3637.94, 3637.94]], [2.99, [0, 0, 4000, 4000]], [3, [0, 0, 1000, 1000]]]},
+    {"name": "until the next one, and until the end", "size": [1000, 1000], "target": [1000, 1000],
+     "clip": {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 9, "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 1}, "moves": [
+       {"id": "m", "at": 0, "duration": "next", "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 2}},
+       {"id": "n", "at": 4, "duration": "next", "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 3}},
+       {"id": "o", "at": 12, "duration": 1, "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 8}}]},
+     "at": [[1, [0, 0, 1250, 1250]], [4, [0, 0, 2000, 2000]], [6.5, [0, 0, 2500, 2500]], [9, [0, 0, 3000, 3000]]]}
+  ],
+  "poses": [
+    {"name": "flies in and fades out, outside of its two ends", "clip": [0, 3], "fps": [10, 1], "target": [1000, 500], "rect": [250, 100, 500, 300],
+     "insert": {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1}, "end": {"clip": "a", "at": 2},
+       "enter": {"kind": "fly", "duration": 0.3, "side": "left"}, "leave": {"kind": "fade", "duration": 0.4}},
+     "span": [7, 17],
+     "at": [[7, [-66.406, 100, 500, 300], 1, 0.578125], [9, [238.281, 100, 500, 300], 1, 0.984375], [10, [250, 100, 500, 300], 1, 1], [19, [250, 100, 500, 300], 1, 1],
+       [20, [250, 100, 500, 300], 0.8, 0.8], [23, [250, 100, 500, 300], 0.2, 0.2]]},
+    {"name": "no room before the first frame and after the last", "clip": [0, 1], "fps": [10, 1], "target": [1000, 500], "rect": [0, 0, 1000, 500],
+     "insert": {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 0.1}, "end": "next",
+       "enter": {"kind": "zoom", "duration": 0.3}, "leave": {"kind": "fly", "duration": 0.4}},
+     "span": [0, 10],
+     "at": [[0, [3.125, 1.5625, 993.75, 496.875], 0.984375, 0.984375], [1, [0, 0, 1000, 500], 1, 1], [9, [0, 0, 1000, 500], 1, 1]]},
+    {"name": "grows while it is seen", "clip": [0, 1.1], "fps": [10, 1], "target": [1000, 500], "rect": [0, 0, 1000, 500],
+     "insert": {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 0}, "end": "next", "push": 0.2},
+     "span": [0, 11],
+     "at": [[0, [0, 0, 1000, 500], 1, 1], [5, [-50, -25, 1100, 550], 1, 1], [10, [-100, -50, 1200, 600], 1, 1]]}
   ]
 }

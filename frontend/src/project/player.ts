@@ -1,7 +1,8 @@
 /** Plays an output: one <video> shows a clip while the other waits at the start of the next. */
 import { create } from "zustand";
 import { mediaUrl } from "./media";
-import { clipAt, continues, durationOf, pictureOf, sourceTime, targetSize, type Placed } from "./timeline";
+import { boxAt } from "./box";
+import { clipAt, continues, durationOf, pictureAt, sourceTime, targetSize, type Placed } from "./timeline";
 import type { CanvasConfig } from "../captions/types";
 import type { Effect, Media, Source, Track } from "./types";
 
@@ -100,6 +101,8 @@ class Player {
   private front = 0;
   private plan: Plan | null = null;
   private index = 0;
+  /** The time of the source that is seen. */
+  private now = 0;
   private raf = 0;
   private unlocked = false;
   private ctx: AudioContext | null = null;
@@ -140,6 +143,7 @@ class Player {
 
   private stand(deck: Deck, i: number, t: number): void {
     const m = this.media(i);
+    if (deck === this.decks[this.front]) this.now = t;
     deck.at = m ? i : -1;
     if (m) deck.open(mediaUrl(m), t);
   }
@@ -214,10 +218,9 @@ class Player {
     if (m.is_audio_only) return;
     const first = this.plan!.placed[0];
     const target = targetSize(this.plan!.canvas, this.plan!.media[first.clip.media_id] ?? undefined);
-    const { rect: [x, y, w, h], clip } = pictureOf(this.plan!.canvas, p.clip, m, target);
+    const { rect, rest, clip } = pictureAt(this.plan!.canvas, p.clip, m, target, this.now);
     Object.assign(deck.el.style, {
-      left: `${(x / target[0]) * 100}%`, top: `${(y / target[1]) * 100}%`,
-      width: `${(w / target[0]) * 100}%`, height: `${(h / target[1]) * 100}%`,
+      ...boxAt(rest, rect, target),
       clipPath: clip ? `inset(${clip[1]}% ${100 - clip[0] - clip[2]}% ${100 - clip[1] - clip[3]}% ${clip[0]}%)` : "none",
     });
   }
@@ -288,6 +291,11 @@ class Player {
     const left = p.clip.out_sec - el.currentTime;
     if (left > 0.012 && !el.ended) {
       usePlayer.setState({ time: Math.min(p.start + Math.max(0, el.currentTime - p.clip.in_sec), p.end) });
+      const m = p.clip.moves.length ? this.media(this.index) : null;
+      if (m) {
+        this.now = el.currentTime;
+        this.arrange(this.decks[this.front], p, m);
+      }
       this.syncSounds();
       this.ring();
       return;
@@ -300,6 +308,7 @@ class Player {
     }
     if (continues(p.clip, plan.placed[next].clip) && !el.ended) {
       this.index = next;
+      this.now = el.currentTime;
       this.layout();
       return;
     }
@@ -312,6 +321,7 @@ class Player {
       void back.el.play().catch(() => {});
       this.swap();
       this.index = next;
+      this.now = plan.placed[next].clip.in_sec;
       this.layout();
       el.pause();
       this.prepare();

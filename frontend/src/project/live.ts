@@ -117,7 +117,7 @@ async function draw(key: string): Promise<void> {
   if (made.status === "cancelled") return later(key, 500);
   if (made.status !== "done") return patch(key, { id: null, error: made.error ?? "The page could not be drawn." });
   if (useEditor.getState().editedOn) return later(key, 2000);
-  let moments: Moment[];
+  let moments: Moment[] | null;
   try {
     moments = await carried(r, made);
   } catch {
@@ -129,23 +129,25 @@ async function draw(key: string): Promise<void> {
   keep();
 }
 
-/** Where the pinned moments of the clip are in the new file. None when they stay where they are. */
-function carried(r: Redraw, made: Media): Moment[] | Promise<Moment[]> {
+/** Where the pinned moments of the clip are in the new file. Null when they stay where they are. */
+function carried(r: Redraw, made: Media): Moment[] | null | Promise<Moment[]> {
   const { project, media, transcripts } = useEditor.getState();
   const old = media[r.from];
   const output = project?.outputs.find((o) => o.id === r.output);
   const clip = clipOf(project, r);
-  if (!project || !old || !output || !clip || made.live?.words === old.live?.words) return [];
+  if (!project || !old || !output || !clip || made.live?.words === old.live?.words) return null;
   const next = clipOf(redrawnClip(project, r.output, r.clip, old, made), r)!;
   return carryPins(output, r.clip, clip, transcriptOf(project, transcripts, r.from), next, made.segments);
 }
 
 /** One step of undo. */
-function use(r: Redraw, made: Media, moments: Moment[]): void {
+function use(r: Redraw, made: Media, moments: Moment[] | null): void {
   const { project, media, transcripts, sourceId } = useEditor.getState();
   const old = media[r.from];
   if (!project || !old || clipOf(project, r)?.media_id !== r.from) return;
-  const next = changeOutput(redrawnClip(project, r.output, r.clip, old, made), r.output, (o) => placePins(o, r.clip, moments));
+  const drawn = redrawnClip(project, r.output, r.clip, old, made);
+  const next = changeOutput(drawn, r.output, () => placePins(
+    project.outputs.find((o) => o.id === r.output)!, r.clip, moments, () => drawn.outputs.find((o) => o.id === r.output)!));
   // Corrected captions stay when the page says the same words at the same times.
   const words = made.live?.words === old.live?.words ? transcripts[r.from] ?? made.segments : made.segments;
   set({

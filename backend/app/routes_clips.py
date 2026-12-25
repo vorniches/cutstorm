@@ -390,7 +390,7 @@ def _signature(project: Project, output: Output) -> str:
     """Changes when a new export of the output would look or sound different."""
     used = {c.media_id for c in output.clips}
     words = [[s.model_dump() for s in _transcripts(project)(m)] for m in sorted(used)] if output.captions.enabled else []
-    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes"}},
+    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes": True, "moves": {"__all__": {"check"}}}},
                                       "inserts": {"__all__": {"check", "name"}}, "effects": {"__all__": {"check", "name"}}})
     data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
     data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
@@ -413,7 +413,7 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
     if len(clips) != 1 or output.inserts or output.effects:
         return None
     clip, source = clips[0], project.source(clips[0].media_id)
-    if clip.frame is not None or clip.volume != 1.0 or not source.plain_sound(clip.in_sec):
+    if clip.frame is not None or clip.moves or clip.volume != 1.0 or not source.plain_sound(clip.in_sec):
         return None
     captions = output.captions
     own = captions.track == "clips"
@@ -462,7 +462,7 @@ def _render(project: Project, output: Output, fmt: str, quality: str, render_url
                 raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
             render_plan(plan_export(request, media), request, part, render_url, on_progress, job)
         elif output.loop:
-            raise ValueError("Loop works with a single clip and nothing over it. Turn it off, or leave one clip.")
+            raise ValueError("Loop works with a single clip that has no moves and nothing over it. Turn it off, or leave one clip.")
         else:
             clips_export.render(project, output, _transcripts(project), part, render_url, on_progress, job)
         if fmt == "gif":

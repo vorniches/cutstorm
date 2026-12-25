@@ -9,7 +9,7 @@ import pytest
 
 from app import timeline
 from app.models import Segment
-from app.projects import Clip, Effect, Insert
+from app.projects import Clip, Effect, Frame, Insert
 
 CASES = json.loads((Path(__file__).parent / "cases" / "timeline_cases.json").read_text())
 
@@ -57,6 +57,27 @@ def test_pinned(case, together):
     assert [[s.insert.id, s.first_frame, s.frames] for s in shown] == case["frames"]
     heard = pins.effects([Effect(**e) for e in case["effects"]])
     assert [[e.id, pytest.approx(at)] for e, at in heard] == case["starts"]
+
+
+@pytest.mark.parametrize("case", CASES["camera"], ids=lambda c: c["name"])
+def test_camera(case):
+    def rect_of(f):
+        f = f or Frame()
+        return timeline.framed(tuple(case["size"]), tuple(case["target"]), f.mode, f.x, f.y, f.zoom)
+    at = timeline.camera(Clip(**case["clip"]), rect_of)
+    for t, rect in case["at"]:
+        assert at(t) == pytest.approx(rect, abs=0.1), t
+
+
+@pytest.mark.parametrize("case", CASES["poses"], ids=lambda c: c["name"])
+def test_poses(case):
+    clips = [Clip(id="a", media_id="a" * 16, in_sec=case["clip"][0], out_sec=case["clip"][1])]
+    shown, = timeline.Pins(clips, timeline.place(clips, Fraction(*case["fps"]))).inserts([Insert(**case["insert"])])
+    assert [shown.begin, shown.count] == case["span"]
+    for n, rect, shade, back in case["at"]:
+        got = timeline.pose(shown, tuple(case["rect"]), tuple(case["target"]), n)
+        assert got[0] == pytest.approx(rect, abs=0.01), n
+        assert got[1:] == pytest.approx((shade, back)), n
 
 
 def test_a_split_without_a_change_is_no_cut():

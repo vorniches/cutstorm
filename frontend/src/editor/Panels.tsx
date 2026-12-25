@@ -4,12 +4,13 @@ import type { AspectPreset, CanvasConfig, Style } from "../captions/types";
 import { CATEGORY_LABEL, fontsByCategory, useFontStore } from "../fonts";
 import { findOffset, getLoudness, transcribeTrack, uploadTrack } from "../project/api";
 import { speechSettings, useUploads } from "../project/media";
-import { applyLook, changeClip, changeTrack, defaultStyle, evenOut, inVideoTime, linkMicrophone, removeTrack, shiftTrack } from "../project/ops";
+import { applyLook, changeClip, changeFrame, changeTrack, defaultStyle, evenOut, inVideoTime, linkMicrophone, removeTrack, shiftTrack } from "../project/ops";
 import { currentOutput, edit, editOutput, gesture, notify, report, set, useEditor } from "../project/store";
 import { frameOf, targetSize } from "../project/timeline";
 import { keepSettings, useSettings } from "../project/settings";
-import type { Clip, Frame, Look, Media, Output, Track } from "../project/types";
-import { chosenClip, pausesOf, removePauses } from "./actions";
+import type { Clip, Frame, Look, Media, Move, Output, Track } from "../project/types";
+import { chosenClip, chosenFrame, pausesOf, removePauses, seekArrival } from "./actions";
+import { Moves } from "./Moves";
 import { usePlayer } from "../project/player";
 import { Choice, clock, Colour, FileButton, Icon, More, Slider, Toggle } from "./ui";
 
@@ -166,7 +167,8 @@ export function FramePanel() {
   useEditor((s) => s.clipId);
   usePlayer((s) => Math.floor(s.time * 4)); // the clip under the playhead
   const { canvas } = output;
-  const clip = chosenClip();
+  const chosen = chosenFrame();
+  const clip = chosen?.clip;
   const m = clip ? media[clip.media_id] : null;
   const first = media[output.clips[0]?.media_id];
   const target = targetSize(canvas, first ?? undefined);
@@ -197,7 +199,10 @@ export function FramePanel() {
           </div>
         </More>
       </>}
-      {canvas.mode !== "custom" && clip && m && !m.is_audio_only && <ClipFrame clip={clip} m={m} output={output} target={target} />}
+      {canvas.mode !== "custom" && chosen && m && !m.is_audio_only && <>
+        <ClipFrame {...chosen} m={m} output={output} target={target} />
+        <Moves {...chosen} />
+      </>}
       <Colour label="Background" id="bg-color-picker" value={canvas.bg_color} onChange={(bg_color) => change({ bg_color })} />
       {first?.is_audio_only && (
         <div className="row">
@@ -212,19 +217,22 @@ export function FramePanel() {
   );
 }
 
-function ClipFrame({ clip, m, output, target }: { clip: Clip; m: Media; output: Output; target: [number, number] }) {
-  const f = frameOf(output.canvas, clip, m, target);
-  const change = (patch: Partial<Frame>) => editOutput((o) => changeClip(o, clip.id, { frame: { ...f, ...patch } }));
+function ClipFrame({ clip, at, move, m, output, target }: { clip: Clip; at: number; move?: Move; m: Media; output: Output; target: [number, number] }) {
+  const f = move?.frame ?? frameOf(output.canvas, clip, m, target);
+  const change = (patch: Partial<Frame>) => {
+    seekArrival();
+    editOutput((o) => changeFrame(o, clip, at, { ...f, ...patch }));
+  };
   return <>
     <Choice id="frame-mode" value={f.mode} onChange={(mode) => change({ mode, zoom: 1, x: 50, y: 50 })} options={[["fill", "Fill the frame"], ["fit", "Show everything"]]} />
     <Slider label="Zoom" id="frame-zoom" value={f.zoom} min={1} max={4} step={0.05} show={`${f.zoom.toFixed(2)}×`} onChange={(zoom) => change({ zoom })} />
     <p className="hint">Drag the video to move it inside the frame.</p>
-    <div className="row">
-      {clip.frame && <button type="button" onClick={() => editOutput((o) => changeClip(o, clip.id, { frame: null }))}>Reset</button>}
-      {output.clips.length > 1 && clip.frame && (
+    {!move && clip.frame && <div className="row">
+      <button type="button" onClick={() => editOutput((o) => changeClip(o, clip.id, { frame: null }))}>Reset</button>
+      {output.clips.length > 1 && (
         <button type="button" data-testid="frame-all" onClick={() => editOutput((o) => ({ ...o, clips: o.clips.map((c) => ({ ...c, frame: f })) }))}>Same for all clips</button>
       )}
-    </div>
+    </div>}
   </>;
 }
 

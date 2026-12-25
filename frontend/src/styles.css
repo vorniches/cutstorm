@@ -237,13 +237,19 @@ div.hint span { flex: 1; }
 .zoom button { width: 26px; min-height: 22px; padding: 0; background: transparent; color: var(--fg-muted); }
 .insert-row { position: relative; height: 26px; margin-top: 4px; }
 .insert-bar { position: absolute; top: 0; bottom: 0; cursor: grab; }
-.insert-bar > div:first-child { position: absolute; inset: 0 1px 0 0; display: flex; align-items: center; gap: 5px; overflow: hidden; background: var(--insert); border-radius: var(--radius); font-size: 11px; }
+.insert-body { position: absolute; inset: 0 1px 0 0; display: flex; align-items: center; gap: 5px; overflow: hidden; background: var(--insert); border-radius: var(--radius); font-size: 11px; }
 .insert-bar img, .insert-bar .thumb { width: 34px; height: 100%; object-fit: cover; flex: none; pointer-events: none; }
 .insert-bar.selected { z-index: 2; }
-.insert-bar.selected > div:first-child { box-shadow: inset 0 0 0 2px var(--signal); }
+.insert-bar.selected .insert-body { box-shadow: inset 0 0 0 2px var(--signal); }
 .insert-bar .handle { width: 28px; }
-.insert-bar.check > div:first-child, .effect-mark.check { background: var(--warning); color: #1c1c1f; }
-.effect-row { position: relative; height: 22px; margin-top: 4px; }
+.insert-bar.check .insert-body, .effect-mark.check, .move-bar.check { background: var(--warning); color: #1c1c1f; }
+.way { position: absolute; top: 8px; bottom: 8px; background: var(--insert); opacity: 0.6; pointer-events: none; }
+.way.in { right: 100%; }
+.way.out { left: 100%; }
+.effect-row, .move-row { position: relative; height: 22px; margin-top: 4px; }
+.move-bar { position: absolute; top: 0; min-height: 0; height: 22px; padding: 0 0 0 3px; justify-content: flex-start; overflow: hidden; border-left: 2px solid var(--fg-muted); border-radius: 0 var(--radius) var(--radius) 0; background: var(--control); cursor: grab; }
+.narrow .move-bar { min-height: 0; }
+.move-bar.selected { z-index: 2; box-shadow: 0 0 0 2px var(--signal); }
 .effect-mark { position: absolute; top: 0; min-height: 0; width: 22px; height: 22px; padding: 0; border-left: 2px solid var(--wave); border-radius: 0 var(--radius) var(--radius) 0; background: var(--sound); cursor: grab; }
 .narrow .effect-mark { min-height: 0; }
 .effect-mark.selected { z-index: 2; box-shadow: 0 0 0 2px var(--signal); }

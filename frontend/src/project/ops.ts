@@ -1,6 +1,7 @@
 /** Edits of a project: each takes one and returns a changed copy. */
 import type { AspectPreset, CanvasConfig, Segment, Style, Word } from "../captions/types";
-import { newId, type Captions, type Clip, type Effect, type Insert, type Look, type Media, type Output, type Pin, type Project, type Take, type Track } from "./types";
+import { lengthOf, moveAt, movesOf } from "./timeline";
+import { newId, type Captions, type Clip, type Effect, type Frame, type Insert, type Look, type Media, type Move, type Output, type Pin, type Project, type Take, type Track } from "./types";
 
 export const MIN_CLIP = 0.1;
 
@@ -28,7 +29,7 @@ export function shapeOf(media: Media | undefined): AspectPreset {
 }
 
 export function newClip(media: string, in_sec: number, out_sec: number, volume = 1): Clip {
-  return { id: newId(), media_id: media, in_sec, out_sec, volume, frame: null, takes: [] };
+  return { id: newId(), media_id: media, in_sec, out_sec, volume, frame: null, moves: [], takes: [] };
 }
 
 /** All of one video, in its own shape: made by opening Edit, not by cutting. */
@@ -131,7 +132,8 @@ export function split(o: Output, id: string, at: number): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   const c = o.clips[i];
   if (!c || at < c.in_sec + MIN_CLIP || at > c.out_sec - MIN_CLIP) return o;
-  return intoParts(o, i, [{ ...c, out_sec: at, takes: [] }, { ...c, id: newId(), in_sec: at, takes: [] }]);
+  const moves = fixedMoves(c);
+  return intoParts(o, i, [{ ...c, out_sec: at, moves, takes: [] }, { ...c, id: newId(), in_sec: at, moves: moves.map(again), takes: [] }]);
 }
 
 export function trim(o: Output, id: string, edge: "in" | "out", at: number, duration: number): Output {
@@ -161,7 +163,7 @@ export function removeClip(o: Output, id: string): Output {
 export function duplicateClip(o: Output, id: string): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   if (i < 0) return o;
-  const copy = { ...o.clips[i], id: newId() };
+  const copy = { ...o.clips[i], id: newId(), moves: o.clips[i].moves.map(again) };
   const there = (p: Pin): Pin => ({ clip: copy.id, at: p.at });
   // What lies over this clip alone is copied with it.
   const inserts = o.inserts.filter((x) => x.start.clip === id && (!isPin(x.end) || x.end.clip === id))
@@ -184,8 +186,47 @@ export function moveClip(o: Output, id: string, to: number): Output {
 export function keepParts(o: Output, id: string, parts: [number, number][]): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   if (i < 0 || !parts.length) return o;
-  const made = parts.map(([a, b], n) => ({ ...o.clips[i], id: n === 0 ? id : newId(), in_sec: a, out_sec: b, takes: parts.length > 1 ? [] : o.clips[i].takes }));
+  const moves = parts.length > 1 ? fixedMoves(o.clips[i]) : o.clips[i].moves;
+  const made = parts.map(([a, b], n) => ({ ...o.clips[i], id: n === 0 ? id : newId(), in_sec: a, out_sec: b, moves: n === 0 ? moves : moves.map(again), takes: parts.length > 1 ? [] : o.clips[i].takes }));
   return intoParts(o, i, made);
+}
+
+// ---------- moves of the frame ----------
+
+const again = (m: Move): Move => ({ ...m, id: newId() });
+
+/** Every part of a clip keeps all of its moves, so the picture goes on over the cut. One "until the end" would
+ * end at another time in each part. */
+const fixedMoves = (c: Clip): Move[] => c.moves.map((m) => (m.duration === "next" ? { ...m, duration: lengthOf(c, m) } : m));
+
+/** Without the moves that are over before the clip begins or that it never gets to. */
+function onlySeen(c: Clip): Clip {
+  const before = moveAt(c, c.in_sec - 1e-3);
+  return { ...c, frame: before?.frame ?? c.frame, moves: movesOf(c).filter((m) => m.at >= c.in_sec - 1e-3 && m.at < c.out_sec) };
+}
+
+/** Put a move into a clip. One that begins at the same moment gives way. */
+export function addMove(o: Output, clip: string, move: Move): Output {
+  return { ...o, clips: o.clips.map((c) => (c.id === clip ? { ...c, moves: [...c.moves.filter((m) => Math.abs(m.at - move.at) > 0.05), move] } : c)) };
+}
+
+export const changeMove = (o: Output, id: string, patch: Partial<Move>): Output =>
+  ({ ...o, clips: o.clips.map((c) => (c.moves.some((m) => m.id === id) ? { ...c, moves: c.moves.map((m) => (m.id === id ? { ...m, ...patch } : m)) } : c)) });
+
+/** Begin a move at another time. Sounds on its beginning and on its end go with it. */
+export function shiftMove(o: Output, clip: Clip, m: Move, at: number): Output {
+  const by = at - m.at;
+  const ends = [m.at, m.at + lengthOf(clip, m)];
+  return {
+    ...changeMove(o, m.id, { at }),
+    effects: o.effects.map((e) => (e.at.clip === clip.id && ends.some((t) => Math.abs(t - e.at.at) < 1e-3) ? { ...e, at: { ...e.at, at: e.at.at + by } } : e)),
+  };
+}
+
+/** Change the frame of a clip that is in effect at a time of its source. */
+export function changeFrame(o: Output, clip: Clip, t: number, frame: Frame | null): Output {
+  const m = moveAt(clip, t);
+  return m && frame ? changeMove(o, m.id, { frame }) : changeClip(o, clip.id, { frame });
 }
 
 // ---------- what is pinned to the clips ----------
@@ -222,31 +263,45 @@ function intoParts(o: Output, i: number, parts: Clip[]): Output {
   });
 }
 
-/** The pinned moments of a clip, in the order `placePins` takes them back. */
+const movesIn = (o: Output, clip: string): Move[] => {
+  const c = o.clips.find((x) => x.id === clip);
+  return c ? onlySeen(c).moves : [];
+};
+
+/** The pinned moments of a clip and its moves, in the order `placePins` takes them back. */
 export function pinsOf(o: Output, clip: string): number[] {
   const out: number[] = [];
   changePins(o, (p) => {
     if (p.clip === clip) out.push(p.at);
     return p;
   });
-  return out;
+  return [...out, ...movesIn(o, clip).map((m) => m.at)];
 }
 
 export type Moment = { at: number; sure: boolean };
 
-/** Put the pinned moments of a clip where another recording of it has them. */
-export function placePins(o: Output, clip: string, moments: Moment[]): Output {
+/** Put another recording into a clip, and what is pinned to the clip where that recording has it.
+ * Null: everything stays where it is. */
+export function placePins(o: Output, clip: string, moments: Moment[] | null, change: (o: Output) => Output): Output {
+  if (!moments) return change(o);
+  const moves = movesIn(o, clip);
+  const was = o.clips.find((c) => c.id === clip)!;
   let n = 0;
   const unsure = new Set<Pin>();
-  const next = changePins(o, (p) => {
+  const next = changePins(change(o), (p) => {
     const m = p.clip === clip ? moments[n++] : undefined;
     if (!m) return p;
     const made = { ...p, at: m.at };
     if (!m.sure) unsure.add(made);
     return made;
   });
+  const moved = moves.map((x) => {
+    const m = moments[n++];
+    return m ? { ...x, at: m.at, check: x.check || !m.sure } : x;
+  });
   return {
     ...next,
+    clips: next.clips.map((c) => (c.id === clip ? { ...c, frame: onlySeen(was).frame, moves: moved } : c)),
     inserts: next.inserts.map((x) => (unsure.has(x.start) || (isPin(x.end) && unsure.has(x.end)) ? { ...x, check: true } : x)),
     effects: next.effects.map((e) => (unsure.has(e.at) ? { ...e, check: true } : e)),
   };
@@ -257,7 +312,12 @@ export const changeInsert = (o: Output, id: string, patch: Partial<Insert>): Out
 export const changeEffect = (o: Output, id: string, patch: Partial<Effect>): Output =>
   ({ ...o, effects: o.effects.map((e) => (e.id === id ? { ...e, ...patch } : e)) });
 export const removeItem = (o: Output, id: string): Output =>
-  ({ ...o, inserts: o.inserts.filter((x) => x.id !== id), effects: o.effects.filter((e) => e.id !== id) });
+  ({
+    ...o,
+    clips: o.clips.map((c) => (c.moves.some((m) => m.id === id) ? { ...c, moves: c.moves.filter((m) => m.id !== id) } : c)),
+    inserts: o.inserts.filter((x) => x.id !== id),
+    effects: o.effects.filter((e) => e.id !== id),
+  });
 
 /** The same stretch of the same recording, give or take its edges. */
 export function sameTake(a: Take, b: Take): boolean {

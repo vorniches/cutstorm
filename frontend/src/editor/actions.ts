@@ -1,19 +1,20 @@
 /** What the buttons of the editor do. */
 import { gesture, currentOutput, edit, editOutput, notify, report, set, useEditor, type View } from "../project/store";
 import {
-  addOutput, addSource, changeClip, changeInsert, chooseTake, duplicateClip, keepParts, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
+  addMove, addOutput, addSource, changeClip, changeInsert, chooseTake, duplicateClip, keepParts, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
   placePins, removeItem, split, trim, type Moment,
 } from "../project/ops";
 import { addFiles, evenOutNew, placeLater, sendUploads, take, uploadVideo, watchMedia, type Taken } from "../project/media";
 import { carryPins } from "../project/pins";
 import {
-  clipAt, durationOf, outputFps, pinAt, placeEffects, placeInserts, placeOutput, sourceTime, transcriptOf, type Placed, type Shown,
+  clipAt, durationOf, frameOf, lengthOf, moveAt, movesOf, outputFps, pinAt, placeEffects, placeInserts, placeMoves, placeOutput, sourceTime, targetSize, transcriptOf,
+  type Placed, type PlacedMove, type Shown,
 } from "../project/timeline";
 import { getMedia, hitOf, speechOf, uploadPicture, uploadTrack } from "../project/api";
 import { player, usePlayer } from "../project/player";
 import { addressOf, closeProject, startProject } from "../project/save";
 import { useSettings } from "../project/settings";
-import { newId, type Clip, type Effect, type Insert, type Media, type Output, type Pin, type Take } from "../project/types";
+import { newId, type Clip, type Effect, type Frame, type Insert, type Media, type Move, type Output, type Pin, type Take } from "../project/types";
 
 const state = useEditor.getState;
 export const known = (): Record<string, Media> =>
@@ -138,7 +139,8 @@ export function splitHere(): void {
 
 export function deleteClip(): void {
   const { itemId } = state();
-  if (itemId && [...(currentOutput(state())?.inserts ?? []), ...(currentOutput(state())?.effects ?? [])].some((x) => x.id === itemId)) {
+  const o = currentOutput(state());
+  if (itemId && o && [...o.inserts, ...o.effects, ...o.clips.flatMap((c) => c.moves)].some((x) => x.id === itemId)) {
     editOutput((o) => removeItem(o, itemId));
     set({ itemId: null });
     return;
@@ -196,7 +198,7 @@ export async function putTake(clip: Clip, take: Take, others: Take[]): Promise<v
   if (currentOutput(state()) !== output) return;
   const even = output.even_volume;
   editOutput((o) => {
-    const next = placePins(chooseTake(o, clip.id, take, others), clip.id, moments);
+    const next = placePins(o, clip.id, moments, (x) => chooseTake(x, clip.id, take, others));
     return even ? changeClip(next, clip.id, { volume: 1 }) : next;
   });
   if (even) void evenOutNew(take.media_id);
@@ -210,14 +212,80 @@ export async function putTake(clip: Clip, take: Take, others: Take[]): Promise<v
   });
 }
 
+// ---------- moves of the frame ----------
+
+/** The clip whose frame is changed, and the move that has brought it to where it is. */
+export function chosenFrame(): { clip: Clip; at: number; move?: Move; index: number } | null {
+  const h = here();
+  const clip = chosenClip();
+  if (!h || !clip) return null;
+  const under = h.placed[h.index].clip.id === clip.id;
+  const at = under ? h.at : clip.in_sec;
+  return { clip, at, move: moveAt(clip, at), index: under ? h.index : h.placed.findIndex((p) => p.clip.id === clip.id) };
+}
+
+/** When a move has arrived, before the next one begins. */
+function arrival(clip: Clip, m: Move): number {
+  const moves = movesOf(clip);
+  const until = Math.min(moves[moves.findIndex((x) => x.id === m.id) + 1]?.at ?? clip.out_sec, clip.out_sec);
+  return Math.max(m.at, Math.min(m.at + lengthOf(clip, m), until - 0.04));
+}
+
+/** Go to where the move has arrived: only there a change of its frame is seen as it is. */
+export function seekArrival(): void {
+  const c = chosenFrame();
+  const h = here();
+  if (!c?.move || !h) return;
+  const to = arrival(c.clip, c.move);
+  if (c.at >= to - 1e-3) return;
+  player.pause();
+  player.seek(h.placed[c.index].start + to - c.clip.in_sec);
+}
+
+/** Begin a move at the playhead, on a word when one is near. */
+export function putMove(change: (now: Frame, first: Frame) => Frame, patch: Partial<Move> = {}): void {
+  const c = chosenFrame();
+  const h = here();
+  const m = c && known()[c.clip.media_id];
+  if (!c || !h || !m) return;
+  const { canvas } = h.output;
+  const target = targetSize(canvas, known()[h.output.clips[0].media_id]);
+  const { project, transcripts } = state();
+  const word = snapToWords(transcriptOf(project!, transcripts, m.id), c.at, NEAR_SEC);
+  const at = word >= c.clip.in_sec && word < c.clip.out_sec - 0.1 ? word : Math.max(c.clip.in_sec, Math.min(c.at, c.clip.out_sec - 0.1));
+  const first = frameOf(canvas, c.clip, m, target);
+  const now = moveAt(c.clip, at)?.frame ?? first;
+  const move: Move = { id: newId(), at, duration: 0.45, curve: "smooth", check: false, ...patch, frame: change(now, first) };
+  editOutput((o) => addMove(o, c.clip.id, move));
+  chooseMove(move.id);
+}
+
+/** A slow push takes all the time until the next move. In a long clip nobody would see it move then. */
+export function putPush(change: (now: Frame) => Frame): void {
+  const c = chosenFrame();
+  if (!c) return;
+  const until = Math.min(movesOf(c.clip).find((m) => m.at > c.at + NEAR_SEC)?.at ?? c.clip.out_sec, c.clip.out_sec);
+  putMove(change, { duration: until - c.at > 20 ? 8 : "next", curve: "linear" });
+}
+
+export function chooseMove(id: string): void {
+  const o = currentOutput(state());
+  const p = o && placeOutput(o, known()).find((x) => x.clip.moves.some((m) => m.id === id));
+  if (!p) return;
+  const move = p.clip.moves.find((m) => m.id === id)!;
+  set({ itemId: id, clipId: null, ...(state().panel ? { panel: "frame" } : null) });
+  player.pause();
+  requestAnimationFrame(() => player.seek(p.start + arrival(p.clip, move) - p.clip.in_sec));
+}
+
 // ---------- inserts and sound effects ----------
 
-export type Layer = { placed: Placed[]; inserts: Shown[]; effects: { effect: Effect; start: number }[] };
+export type Layer = { placed: Placed[]; moves: PlacedMove[]; inserts: Shown[]; effects: { effect: Effect; start: number }[] };
 
 /** What lies over the clips, in output time. */
 export function layerOf(output: Output, placed: Placed[]): Layer {
   const fps = outputFps(output.clips, known());
-  return { placed, inserts: placeInserts(placed, fps, output.inserts), effects: placeEffects(placed, fps, output.effects) };
+  return { placed, moves: placeMoves(placed), inserts: placeInserts(placed, fps, output.inserts), effects: placeEffects(placed, fps, output.effects) };
 }
 
 /** The moment at `t`, on the edge of a word when one is near. */
@@ -232,6 +300,11 @@ export function pinNear(placed: Placed[], t: number, within: number, ends = fals
 const timeOf = (placed: Placed[], pin: Pin): number => {
   const p = placed.find((x) => x.clip.id === pin.clip)!;
   return p.start + pin.at - p.clip.in_sec;
+};
+
+const lastMotion = (o: Output): Partial<Insert> => {
+  const last = o.inserts[o.inserts.length - 1];
+  return last ? { enter: last.enter, leave: last.leave, push: last.push } : {};
 };
 
 const PICTURE_SEC = 4;
@@ -270,19 +343,21 @@ export function putInsert(m: Media, name: string, from: number): number | null {
   const end = until < following - 0.1 ? pinNear(placed, until, m.picture ? NEAR_SEC : 0, true) : following < total ? "next" as const : pinAt(placed, total, true);
   const insert: Insert = {
     id: newId(), media_id: m.id, name, start, end, in_sec: 0, volume: 0, mode: "fit", size: 1, x: 50, y: 50, backdrop: true, check: false,
+    // They come and go like the last one did.
+    enter: null, leave: null, push: 0, ...lastMotion(output),
   };
   editOutput((o) => ({ ...o, inserts: [...o.inserts, insert] }));
   chooseItem(insert.id, at);
   return end === "next" ? following : timeOf(placed, end);
 }
 
-/** Add sounds at the start of the chosen insert, or at the playhead. */
-export async function addEffects(files: File[]): Promise<void> {
+/** Add sounds at a moment, at the start of the chosen insert, or at the playhead. */
+export async function addEffects(files: File[], pin?: Pin): Promise<void> {
   const h = here();
   if (!h) return;
   const { itemId, outputId } = state();
   const { time } = usePlayer.getState();
-  const at = h.output.inserts.find((x) => x.id === itemId)?.start ?? pinNear(h.placed, time, NEAR_SEC);
+  const at = pin ?? h.output.inserts.find((x) => x.id === itemId)?.start ?? pinNear(h.placed, time, NEAR_SEC);
   for (const file of files) {
     const track = await uploadTrack(file);
     const lead = await hitOf(track);

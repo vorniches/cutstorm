@@ -5,7 +5,7 @@ import { isPhone } from "../project/media";
 import { changeSetting, forgetChange, redrawKey, useRedraws, valuesOf, type Values } from "../project/live";
 import { player, usePlayer } from "../project/player";
 import { currentOutput, useEditor } from "../project/store";
-import { clipAt, pictureOf, sourceTime, type Placed } from "../project/timeline";
+import { clipAt, pictureAt, sourceTime, type Placed } from "../project/timeline";
 import type { LiveSetting } from "../project/types";
 import { chosenClip, here } from "./actions";
 import { Choice, Slider } from "./ui";
@@ -91,7 +91,7 @@ export function LiveFrame({ placed, canvas, target, scale }: { placed: Placed[];
   const redraw = p && redraws[redrawKey(outputId ?? "", p.clip.id)];
   // The file is what gets exported. The page is there to see settings change.
   if (!m?.live || isPhone() || (panel !== "settings" && !redraw)) return null;
-  const { rect: [x, y, w, h], clip } = pictureOf(canvas, p.clip, m, target);
+  const { rect: [x, y, w, h], clip } = pictureAt(canvas, p.clip, m, target, sourceTime(p, time));
   return (
     <div className="live" style={{
       left: x * scale, top: y * scale, width: PAGE[0], height: PAGE[1], transform: `scale(${(w * scale) / PAGE[0]}, ${(h * scale) / PAGE[1]})`,

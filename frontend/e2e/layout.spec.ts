@@ -31,6 +31,10 @@ test("everything fits and can be touched", async ({ page }) => {
     await panel(page, name);
     await check(name);
   }
+  await panel(page, "frame");
+  await page.getByTestId("move-punch").click();
+  await page.getByTestId("move-chosen").waitFor();
+  await check("a move");
   if (isPhone(page)) await page.getByTestId("close-panel").click();
   await page.getByTestId("go-export").click();
   await check("export");

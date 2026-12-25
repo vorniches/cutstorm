@@ -60,6 +60,20 @@ class Frame(BaseModel):
     zoom: float = Field(default=1.0, ge=1.0, le=8.0)
 
 
+class Move(BaseModel):
+    """A move of the frame of a clip, from wherever it is at that moment."""
+    id: str = Field(min_length=1, max_length=64)
+    # When it begins, as a time in the source of the clip.
+    at: float = Field(ge=0.0)
+    # In seconds; 0 is a jump. "next": until the next move begins, or the clip ends.
+    duration: Literal["next"] | Annotated[float, Field(ge=0.0, le=600.0)] = 0.5
+    # Where it arrives.
+    frame: Frame
+    curve: Literal["smooth", "out", "linear"] = "smooth"
+    # Its word was missing in a new take.
+    check: bool = False
+
+
 class Take(BaseModel):
     """Another recording that can stand in the place of a clip."""
     media_id: str = Field(pattern=ID)
@@ -81,6 +95,8 @@ class Clip(BaseModel):
     volume: float = Field(default=1.0, ge=0.0, le=4.0)
     # None: follow the canvas, as projects always did.
     frame: Frame | None = None
+    # What the frame does from there on. Moves before `in_sec` have already happened.
+    moves: list[Move] = Field(default_factory=list)
     # The other takes; the one in use is the clip itself.
     takes: list[Take] = Field(default_factory=list)
 
@@ -107,6 +123,14 @@ class Pin(BaseModel):
     at: float = Field(ge=0.0)
 
 
+class Motion(BaseModel):
+    """How an insert comes into the picture or leaves it."""
+    kind: Literal["fade", "fly", "zoom"] = "fade"
+    duration: float = Field(default=0.4, gt=0.0, le=5.0)
+    # Where it flies in from, or out to.
+    side: Literal["left", "right", "top", "bottom"] = "right"
+
+
 class Insert(BaseModel):
     """A picture or a video over the clips."""
     id: str = Field(min_length=1, max_length=64)
@@ -127,6 +151,11 @@ class Insert(BaseModel):
     y: float = Field(default=50.0, ge=0.0, le=100.0)
     # The clips are not seen around it.
     backdrop: bool = True
+    # It has arrived at `start` and begins to leave at `end`: the motions lie outside of the two.
+    enter: Motion | None = None
+    leave: Motion | None = None
+    # By how much it grows while it is seen.
+    push: float = Field(default=0.0, ge=0.0, le=1.0)
     # Its word was missing in a new take: somebody should look where it is now.
     check: bool = False
 
@@ -363,7 +392,7 @@ def to_state(project: Project) -> ProjectState | None:
     if len(output.clips) != 1 or source.media_id != project.id or output.inserts or output.effects:
         return None
     clip = output.clips[0]
-    if clip.frame is not None or clip.volume != 1.0 or clip.takes or not source.plain_sound(clip.in_sec):
+    if clip.frame is not None or clip.moves or clip.volume != 1.0 or clip.takes or not source.plain_sound(clip.in_sec):
         return None
     media = read_media(source.media_id) or {}
     whole = clip.out_sec >= float(media.get("duration") or 0.0) - 1e-3
