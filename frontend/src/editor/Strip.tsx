@@ -142,6 +142,8 @@ export function Strip(props: Props) {
 
   const onScroll = () => {
     const el = box.current!;
+    // Shown again or turned: the browser has moved it, not a finger. It is put right once measured.
+    if (el.clientWidth !== width) return;
     setLeft(el.scrollLeft);
     if (rolling.current) settle();
     if (centred && Math.abs(el.scrollLeft - expected.current) > 1.5) {

@@ -18,6 +18,9 @@ test("one long video becomes several shorts", async ({ page }) => {
   await page.getByTestId("sentence").nth(2).click();
   await page.getByTestId("make-short").click();
   await expect(page.getByTestId("output")).toHaveCount(2);
+  // The strip was hidden by the panel. It comes back where the player is.
+  await page.waitForTimeout(500);
+  expect((await time(page))[0]).toBeCloseTo(11, 0);
   let p = await saved(page);
   let clip = p.outputs[1].clips[0];
   expect(clip.in_sec).toBeCloseTo(6, 0);
