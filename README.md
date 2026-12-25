@@ -93,6 +93,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
 - [x] **Script it**
     - [x] Create a ready-to-edit project in one API call: video, audio tracks, preset, subtitles
     - [x] Draw a live HTML page into a clip, words included (API)
+    - [x] Change the settings of a live page and see them in the paused video at once
     - [x] Presets for style, placement and canvas (`shorts`: 9:16 karaoke)
 
 Not in scope: AI clip picking, several people in one project at once, AI avatars or dubbing, several layers of video. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
@@ -176,7 +177,7 @@ Another program can hand Cut/Storm a finished cut and get a project back that is
 
 ### Live pages
 
-A clip can be an HTML page instead of a recorded file: a talking avatar, a chart that builds up, a title. `POST /api/live` draws it frame by frame into a 1920x1080 video without sound.
+A clip can be an HTML page instead of a recorded file: a talking avatar, a chart that builds up, a title. `POST /api/live` draws it frame by frame into a video without sound: a 1280x720 draft for the editor, and the full 1920x1080 when it is exported.
 
 ```json
 {"name": "host", "page": "<!doctype html>...", "values": {"shot": "close"}}
@@ -197,9 +198,25 @@ window.clip = {
 };
 ```
 
+The page fills its window, whatever the size: 1280x720 for the draft and in the editor, 1920x1080 for the export. In a project it always counts as 1920x1080.
+
 It runs without network, without storage and apart from Cut/Storm: images, fonts and data have to be inside the file.
 
 The answer comes at once and has the `id` of the media. The page is drawn in the same queue as the exports; `GET /api/media/<id>` tells how far it is (`status`, `percent`), or why it failed (`error`). Once `status` is `done` it is a video like any other: add it to the `sources` of a project and use it in clips. The words become its transcript. The same page with the same values is not drawn again, and `POST /api/export/<id>/cancel` stops a drawing.
+
+An export draws the pages that are only there as drafts first, and says so in its `stage`. The full-size file is kept, so the next export does not draw them again.
+
+In Edit, a clip made from a page has a Settings panel with the `settings` of the page:
+
+| `type`   | Fields                | In the panel          |
+| -------- | --------------------- | --------------------- |
+| `choice` | `options`, a list of texts | Buttons, or a list |
+| `number` | `min`, `max`, `step`  | A slider              |
+| `text`   |                       | A text field          |
+
+Other types can only be set through the API. While the video is paused, the page itself is shown in place of the file, so a change is visible at once. The new draft is made in the background and then takes the place of the old one in that clip, as one step of undo. A clip that showed the whole page follows its new length, a trimmed one keeps its edges. Phones show the file only.
+
+`POST /api/media/<id>/live` with `{"values": {"shot": "main"}}` does the same drawing without the page being sent again: the values it does not name stay, and the answer is the new media. `GET /api/media/<id>` has the page's `settings` and `values` in `live`.
 
 Progress and errors are kept until the server restarts; after that an unfinished page answers 404, send it again. A file that no project uses is deleted after a day.
 

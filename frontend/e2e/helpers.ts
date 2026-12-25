@@ -74,7 +74,7 @@ export async function start(page: Page, input: string | string[], words = false)
   await page.getByTestId("editor").waitFor();
 }
 
-export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "takes" | "pauses"): Promise<void> {
+export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "pauses"): Promise<void> {
   const phone = isPhone(page);
   if (phone && (await page.getByTestId("close-panel").count())) await page.getByTestId("close-panel").click();
   const id = name === "pauses" ? "tool-pauses" : phone ? `tool-${name === "captions" ? "text" : name}` : `tab-${name}`;

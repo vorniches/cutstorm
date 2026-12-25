@@ -244,6 +244,7 @@ def delete_media(media_id: str) -> None:
     if media is not None:
         media.unlink()
     storage.preview_path(media_id).unlink(missing_ok=True)
+    storage.final_path(media_id).unlink(missing_ok=True)
     light.light_path(media_id).unlink(missing_ok=True)
     for sheet in storage.OUTPUTS_DIR.glob(f"thumbs_{media_id}_*.jpg"):
         sheet.unlink(missing_ok=True)

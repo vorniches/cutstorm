@@ -86,7 +86,16 @@ export type Media = {
   percent: number | null;
   error: string | null;
   segments: Segment[];
+  /** Only for files drawn from a page. */
+  live?: Live | null;
 };
+
+export type LiveSetting = {
+  id: string; type: string; label?: string; value?: unknown; options?: string[]; min?: number; max?: number; step?: number;
+};
+
+/** What a file was drawn from. `words` is the same for files that say the same at the same times. */
+export type Live = { page: string; values: Record<string, unknown>; settings: LiveSetting[]; words?: string };
 
 export type ExportFormat = "mp4" | "gif";
 export type GifQuality = "low" | "medium" | "high";
@@ -99,6 +108,8 @@ export type ExportRecord = {
   state: "queued" | "running" | "done" | "error" | "cancelled";
   percent: number;
   error: string | null;
+  /** What it is busy with, when that is not the video itself. */
+  stage?: string | null;
   bytes?: number;
   queued_at?: number;
   stale?: boolean;

@@ -96,6 +96,16 @@ def find_media_file(video_id: str) -> Path | None:
     return None
 
 
+def final_path(media_id: str) -> Path:
+    """A live page in full size. The file the editor plays is its draft."""
+    return UPLOADS_DIR / f"{media_id}_final.mp4"
+
+
+def find_export_file(media_id: str) -> Path | None:
+    final = final_path(media_id)
+    return final if final.exists() else find_media_file(media_id)
+
+
 def preview_path(video_id: str) -> Path:
     return UPLOADS_DIR / f"{video_id}_preview.mp4"
 

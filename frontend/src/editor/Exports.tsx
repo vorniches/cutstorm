@@ -2,6 +2,7 @@ import { useState } from "react";
 import { cancelExport, downloadUrl } from "../project/api";
 import { exportOutputs, isBusy, isFresh, notYet, useExports } from "../project/exports";
 import { isPhone, useUploads } from "../project/media";
+import { useRedraws } from "../project/live";
 import { keepSettings, useSettings } from "../project/settings";
 import { report, useEditor } from "../project/store";
 import { durationOf, placeOutput } from "../project/timeline";
@@ -32,6 +33,7 @@ export function Exports() {
   const project = useEditor((s) => s.project)!;
   const media = useEditor((s) => s.media);
   useUploads();
+  useRedraws();
   const { records, starting } = useExports();
   const { format, gif_quality } = useSettings((s) => s.export);
   // Until the user picks: everything that has no finished file yet.
@@ -64,7 +66,7 @@ export function Exports() {
                 <span><b>{o.name}</b><small>
                   {length(durationOf(placeOutput(o, media as Record<string, Media>)))}
                   {r?.state === "queued" && ", waiting"}
-                  {r?.state === "running" && `, ${r.percent} %`}
+                  {r?.state === "running" && `, ${r.stage ? `${r.stage}, ` : ""}${r.percent} %`}
                   {r?.state === "done" && `, ${size(r.bytes ?? 0)}${r.stale ? ", changed since" : ""}`}
                   {r?.state === "cancelled" && ", cancelled"}
                 </small></span>

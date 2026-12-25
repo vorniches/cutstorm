@@ -7,7 +7,7 @@ import logging
 import os
 import time
 
-from . import projects, routes_uploads, storage
+from . import live, projects, routes_uploads, storage
 from .ingest import transcribe_tasks
 from .storage import (
     AUDIO_EXTS,
@@ -163,6 +163,7 @@ def sweep_orphans() -> dict:
                 continue
             projects.delete_media(f.stem)
             counts["media"] += 1
+        counts["pages"] = live.sweep_pages(EXTRA_GRACE_SEC)
     except Exception as exc:  # pragma: no cover
         log.warning("orphan_sweep failed: %s", exc)
 

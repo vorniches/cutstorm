@@ -75,6 +75,75 @@ def test_a_page_without_a_canvas_is_photographed(client):
     assert all(near(f, (200, 40, 90)) for f in seen), seen
 
 
+def test_the_editor_gets_a_draft_and_the_export_the_full_size(client):
+    # Red in a small window, blue in a big one.
+    page = plain(open_="return { duration: 0.2 }", draw="document.body.style.background = innerWidth < 1900 ? 'rgb(250, 0, 0)' : 'rgb(0, 0, 250)'")
+    made = make(client, page)
+    draft = storage.find_media_file(made["id"])
+    assert (probe(draft).width, probe(draft).height, made["width"]) == (1280, 720, 1920)
+    assert all(near(f, (250, 0, 0)) for f in frames(draft))
+    body = project([{"id": OUT1, "clips": [clip(made["id"], 0, 0.2)], "canvas": {"preset": "source"}}])
+    found = export(client, body)[OUT1]
+    assert found["state"] == "done", found["error"]
+    out = storage.output_path(OUT1)
+    assert (probe(out).width, probe(out).height) == (1920, 1080)
+    assert all(near(f, (0, 0, 250)) for f in frames(out))
+    assert all(near(f, (250, 0, 0)) for f in frames(draft)), "the draft in the editor stays"
+    final = storage.final_path(made["id"])
+    before = final.stat().st_mtime_ns
+    client.post(f"/api/projects/{body['id']}/exports", json={})
+    while export_jobs.busy():
+        time.sleep(0.02)
+    assert final.stat().st_mtime_ns == before
+    projects.delete_media(made["id"])
+    assert not final.exists()
+
+
+def test_an_export_says_why_a_live_clip_failed(client):
+    page = plain(draw="if (innerWidth > 1900) throw new Error('too big for me')")
+    made = make(client, page)
+    found = export(client, project([{"id": OUT1, "clips": [clip(made["id"], 0, 0.2)]}]))[OUT1]
+    assert found["state"] == "error"
+    assert "too big for me" in found["error"]
+    storage.UPLOADS_DIR.joinpath(f"live_{made['live']['page']}.html").unlink()
+    client.post(f"/api/projects/{'c' * 16}/exports", json={})
+    while export_jobs.busy():
+        time.sleep(0.02)
+    assert "Send it again" in client.get(f"/api/exports?project_id={'c' * 16}").json()[0]["error"]
+
+
+def test_a_setting_is_changed_without_sending_the_page(client):
+    made = make(client, CANVAS, values={"length": 0.8})
+    assert [s["id"] for s in made["live"]["settings"]] == ["color", "length"]
+    assert made["live"]["values"] == {"length": 0.8}
+    r = client.post(f"/api/media/{made['id']}/live", json={"values": {"color": [0, 0, 1]}}).json()
+    other = wait(client, r["id"])
+    assert (other["name"], other["duration"]) == ("host", pytest.approx(0.8))
+    assert other["live"]["values"] == {"length": 0.8, "color": [0, 0, 1]}
+    assert other["live"]["words"] == made["live"]["words"], "the same words at the same times"
+    assert near(frames(storage.find_media_file(other["id"]))[-1], (0, 0, 255))
+    silent = client.post("/api/live", json={"name": "x", "duration": 1}).json()["id"]
+    assert client.post(f"/api/media/{silent}/live", json={"values": {}}).status_code == 404
+
+
+def test_the_page_for_the_editor_is_cut_off(client):
+    made = make(client, CANVAS, values={"length": 0.8})
+    r = client.get(f"/api/live/{made['live']['page']}")
+    assert "sandbox allow-scripts" in r.headers["content-security-policy"]
+    assert "allow-same-origin" not in r.headers["content-security-policy"]
+    assert r.text.startswith("<!doctype html><script>"), "the doctype stays first"
+    assert client.get("/api/live/" + "0" * 16).status_code == 404
+    assert client.get("/api/live/..%2Fsecret").status_code == 404
+
+
+def test_pages_nobody_uses_are_deleted(client):
+    made = make(client, CANVAS, values={"length": 0.8})
+    assert live.sweep_pages(0) == 0
+    projects.delete_media(made["id"])
+    assert live.sweep_pages(3600) == 0
+    assert live.sweep_pages(0) == 1
+
+
 def test_the_same_page_and_values_are_drawn_once(client):
     made = make(client, CANVAS)
     path = storage.find_media_file(made["id"])

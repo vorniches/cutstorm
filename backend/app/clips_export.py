@@ -26,7 +26,7 @@ from .export_jobs import ExportJob
 from .ffmpeg_graph import audio_mix, to_sdr
 from .models import Canvas, Segment
 from .projects import Clip, Output, Project, Track
-from .storage import find_extra_audio, find_media_file
+from .storage import find_export_file, find_extra_audio
 from .timeline import Placed
 from .transcribe import ProbeInfo, probe
 from .video_codec import h264_args
@@ -251,7 +251,7 @@ def open_media(output: Output) -> dict[str, tuple[Path, ProbeInfo]]:
     for clip in output.clips:
         if clip.media_id in media:
             continue
-        path = find_media_file(clip.media_id)
+        path = find_export_file(clip.media_id)
         if path is None:
             raise MissingMedia("A video used here is no longer on the server. Add it again.")
         media[clip.media_id] = path, probe(path)

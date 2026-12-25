@@ -177,6 +177,27 @@ export function chooseTake(o: Output, id: string, take: Take, others: Take[]): O
   return changeClip(o, id, { media_id, in_sec, out_sec, takes: others.map((t) => ({ media_id: t.media_id, in_sec: t.in_sec, out_sec: t.out_sec })) });
 }
 
+/** Put a newly drawn file in the place of the old one. A clip that showed all of it still does,
+ * a trimmed one keeps its edges as far as the new file goes. */
+export function redrawnClip(p: Project, outputId: string, clipId: string, old: Media, made: Media): Project {
+  const next = changeOutput(p, outputId, (o) => {
+    const c = o.clips.find((x) => x.id === clipId);
+    if (!c) return o;
+    if (c.in_sec < 0.05 && c.out_sec > old.duration - 0.05) return changeClip(o, clipId, { media_id: made.id, in_sec: 0, out_sec: made.duration });
+    const long = c.out_sec - c.in_sec;
+    const in_sec = c.in_sec < made.duration - MIN_CLIP ? c.in_sec : Math.max(0, made.duration - long);
+    return changeClip(o, clipId, { media_id: made.id, in_sec, out_sec: Math.min(in_sec + long, made.duration) });
+  });
+  const source = p.sources.find((s) => s.media_id === old.id);
+  if (!source || old.id === made.id) return next;
+  const used = next.outputs.some((o) => o.clips.some((c) => c.media_id === old.id || c.takes.some((t) => t.media_id === old.id)));
+  const known = p.sources.some((s) => s.media_id === made.id);
+  return {
+    ...next,
+    sources: next.sources.flatMap((s) => (s !== source ? [s] : [...(used ? [s] : []), ...(known ? [] : [{ ...s, media_id: made.id }])])),
+  };
+}
+
 const TARGET_LUFS = -16;
 
 export function volumeFor(loudness: number | null | undefined): number {

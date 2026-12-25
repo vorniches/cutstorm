@@ -4,6 +4,10 @@ video, and a silent stand-in for a recording that does not exist yet.
 The page sets `window.clip` with `open(values)` and `draw(t)`; the README has the
 contract. It comes from outside, so it runs cut off from the network, from this
 server and from any storage, the way a sandboxed iframe would.
+
+A page is drawn small at first, for the editor. An export draws it in full size,
+into a second file next to the draft; the draft itself never changes. The page is
+kept, so its settings can be changed later: that makes another media file.
 """
 from __future__ import annotations
 
@@ -13,14 +17,16 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import Future
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from playwright.async_api import Error as PlaywrightError, Page, Route, async_playwright
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -35,7 +41,8 @@ from .video_codec import h264_args
 
 log = logging.getLogger("cutstorm")
 
-WIDTH, HEIGHT = 1920, 1080
+WIDTH, HEIGHT = 1920, 1080  # what a page counts as, whatever the size of the draft
+DRAFT = 1280, 720
 LONGEST_SEC = 3600
 START_TIMEOUT_SEC = 60  # for the page to load, and again for `open`
 DRAW_TIMEOUT_SEC = 30
@@ -53,15 +60,51 @@ HTMLCanvasElement.prototype.getContext = function (kind, options) {
 };
 """
 _OPEN = """async (given) => {
-  const values = Object.fromEntries((window.clip.settings ?? []).map((s) => [s.id, s.value]));
+  const settings = window.clip.settings ?? [];
+  const values = Object.fromEntries(settings.map((s) => [s.id, s.value]));
   const { duration, fps, words } = await window.clip.open({ ...values, ...given });
-  return { duration, fps: fps ?? 30, words: words ?? [] };
+  return { duration, fps: fps ?? 30, words: words ?? [], settings };
 }"""
 # The picture of a canvas, or null when the page has to be photographed.
 _DRAW = """async (t) => {
   await window.clip.draw(t);
   return window.clip.canvas ? window.clip.canvas.toDataURL("image/jpeg", 0.97).split(",")[1] : null;
 }"""
+
+
+# Lets the editor ask a page in an iframe for single frames: {n, values, t} is
+# answered with {n}, or {n, error}. `open` is called again only for other values.
+_BRIDGE = """<script>(() => {
+  let opened = null, frames = 1, fps = 30, broken = null;
+  addEventListener("error", (e) => (broken ??= e.message));
+  addEventListener("unhandledrejection", (e) => (broken ??= String(e.reason?.message ?? e.reason)));
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  addEventListener("message", async (e) => {
+    if (e.source !== parent || typeof e.data?.n !== "number") return;
+    const { n, values, t } = e.data;
+    const answer = { n };
+    try {
+      while (typeof window.clip?.open !== "function" || typeof window.clip.draw !== "function") {
+        if (broken) throw new Error(broken);
+        await pause(30);
+      }
+      const asked = JSON.stringify(values);
+      if (asked !== opened) {
+        opened = null;
+        const own = Object.fromEntries((window.clip.settings ?? []).map((s) => [s.id, s.value]));
+        const got = await window.clip.open({ ...own, ...values });
+        fps = got.fps ?? 30;
+        frames = Math.max(1, Math.round(got.duration * fps));
+        opened = asked;
+      }
+      await window.clip.draw(Math.min(Math.floor(t * fps + 0.01), frames - 1) / fps);
+      await Promise.race([new Promise(requestAnimationFrame), pause(100)]);
+    } catch (err) {
+      answer.error = String(err?.message ?? err);
+    }
+    parent.postMessage(answer, "*");
+  });
+})();</script>"""
 
 
 class Timing(BaseModel):
@@ -90,6 +133,8 @@ class Timing(BaseModel):
 
 class Opened(Timing):
     fps: int = Field(ge=1, le=60)
+    # As the page gives them; only the editor reads them.
+    settings: list[dict] = Field(default_factory=list)
 
 
 # Pages being drawn, and the ones that failed since the server started. A finished
@@ -117,11 +162,64 @@ def _is_here(media_id: str, name: str) -> bool:
     return storage.find_media_file(media_id) is not None and storage.update_meta(media_id, {"original_filename": name})
 
 
-def _keep(part: Path, media_id: str, name: str, timing: Timing) -> None:
-    final = storage.video_path(media_id, part.suffix[1:])
-    part.replace(final)
-    write_media_meta(media_id, probe(final), name, timing.segments())
+def _keep(part: Path, media_id: str, name: str, timing: Timing, **more: Any) -> None:
+    file = storage.video_path(media_id, part.suffix[1:])
+    part.replace(file)
+    write_media_meta(media_id, probe(file), name, timing.segments())
+    storage.update_meta(media_id, more)
     light.ensure(media_id)
+
+
+# ---------- pages ----------
+
+
+def _page_path(code: str) -> Path:
+    return storage.UPLOADS_DIR / f"live_{code}.html"
+
+
+def _store_page(page: str) -> str:
+    code = hashlib.sha256(page.encode()).hexdigest()[:16]
+    storage.atomic_write_text(_page_path(code), page)
+    return code
+
+
+def read_page(code: str) -> str | None:
+    try:
+        return _page_path(code).read_text() if storage.VIDEO_ID_RE.match(code) else None
+    except FileNotFoundError:
+        return None
+
+
+def page_for_editor(code: str) -> tuple[str, dict[str, str]] | None:
+    """The page as an iframe of the editor gets it, with its headers."""
+    page = read_page(code)
+    if page is None:
+        return None
+    # After the doctype: in front of it the browser would fall back to its rules for ancient pages.
+    doctype = re.match(r"\s*(<!--.*?-->\s*)*<!doctype[^>]*>", page, re.I | re.S)
+    at = doctype.end() if doctype else 0
+    return page[:at] + _BRIDGE + page[at:], {"Content-Security-Policy": _POLICY, "Cache-Control": "private, max-age=86400"}
+
+
+def sweep_pages(older_than_sec: float) -> int:
+    """Delete the pages no media file was made from."""
+    used = set()
+    for f in storage.UPLOADS_DIR.glob("*.json"):
+        try:
+            used.add((json.loads(f.read_text()).get("live") or {}).get("page"))
+        except (OSError, ValueError):
+            continue
+    with _lock:
+        used |= {d["live"]["page"] for d in _drawing.values()}
+    gone = 0
+    for f in storage.UPLOADS_DIR.glob("live_*.html"):
+        if f.stem[len("live_"):] not in used and time.time() - f.stat().st_mtime > older_than_sec:
+            f.unlink(missing_ok=True)
+            gone += 1
+    return gone
+
+
+# ---------- drawing ----------
 
 
 def _part(ext: str) -> Path:
@@ -148,16 +246,25 @@ def make_silence(timing: Timing, name: str) -> str:
     return media_id
 
 
+def recipe(media_id: str) -> dict | None:
+    """What a media file was drawn from: `page`, `values` and the `settings` of the page."""
+    try:
+        return json.loads(storage.meta_path(media_id).read_text()).get("live")
+    except (OSError, ValueError):
+        return None
+
+
 def start(page: str, values: dict, name: str) -> str:
-    """Queue the page behind the running exports. Returns the media id it will have."""
+    """Queue a draft of the page behind the running exports. Returns the media id it will have."""
     media_id = _id("page", page, values)
+    made_from = {"page": _store_page(page), "values": values}
     with _lock:
-        if _drawing.get(media_id, {}).get("status") == "pending" or _is_here(media_id, name):
+        if _drawing.get(media_id, {}).get("status") == "pending" or (recipe(media_id) and _is_here(media_id, name)):
             return media_id
         _drawing[media_id] = {
             "id": media_id, "name": name, "is_audio_only": False, "light": False, "fps": None, "has_audio": False,
             "duration": None, "width": WIDTH, "height": HEIGHT, "language": None,
-            "status": "pending", "percent": 0, "error": None, "segments": [],
+            "status": "pending", "percent": 0, "error": None, "segments": [], "live": {**made_from, "settings": []},
         }
     job = export_jobs.begin(media_id)
 
@@ -166,15 +273,51 @@ def start(page: str, values: dict, name: str) -> str:
             _report(job, status="cancelled")
             export_jobs.end(job)
 
-    job.submit(lambda: _run(page, values, name, job)).add_done_callback(dropped)
+    job.submit(lambda: _run(page, made_from, name, job)).add_done_callback(dropped)
     return media_id
 
 
-def _run(page: str, values: dict, name: str, job: ExportJob) -> None:
+def change(media_id: str, values: dict) -> str | None:
+    """Draw the page of a media file again with some values changed. None when it was not made from a page."""
+    made_from = recipe(media_id)
+    page = read_page(made_from["page"]) if made_from else None
+    if made_from is None or page is None:
+        return None
+    # Undo may bring the old file back, so its day of grace starts now.
+    storage.meta_path(media_id).touch()
+    name = (json.loads(storage.meta_path(media_id).read_text())).get("original_filename") or "Page"
+    return start(page, {**made_from["values"], **values}, name)
+
+
+def unfinished(media_id: str) -> bool:
+    """Only the draft of this page is there."""
+    return recipe(media_id) is not None and not storage.final_path(media_id).exists()
+
+
+def finish(media_id: str, job: ExportJob, on_percent: Callable[[int], None]) -> None:
+    """Draw a page in full size, as part of the export that needs it."""
+    made_from = recipe(media_id) or {}
+    page = read_page(made_from.get("page", ""))
+    if page is None:
+        raise RuntimeError("The page of a live clip is no longer on the server. Send it again.")
     part = _part("mp4")
     try:
-        opened = asyncio.run(_draw(page, values, part, job))
-        _keep(part, job.video_id, name, opened)
+        asyncio.run(_draw(page, made_from["values"], part, job, (WIDTH, HEIGHT), lambda **now: on_percent(now.get("percent", 0))))
+        part.replace(storage.final_path(media_id))
+    except Exception as exc:
+        if job.cancelled:
+            raise
+        raise RuntimeError(f"A live clip could not be drawn: {_reason(exc)}") from exc
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _run(page: str, made_from: dict, name: str, job: ExportJob) -> None:
+    part = _part("mp4")
+    try:
+        opened = asyncio.run(_draw(page, made_from["values"], part, job, DRAFT, lambda **now: _report(job, **now)))
+        said = _id("words", [w.model_dump() for w in opened.words])
+        _keep(part, job.video_id, name, opened, width=WIDTH, height=HEIGHT, live={**made_from, "settings": opened.settings, "words": said})
         with _lock:
             del _drawing[job.video_id]
     except Exception as exc:
@@ -212,7 +355,9 @@ async def _serve(route: Route, html: str) -> None:
         await route.abort()
 
 
-async def _draw(html: str, values: dict, out: Path, job: ExportJob) -> Opened:
+async def _draw(
+    html: str, values: dict, out: Path, job: ExportJob, size: tuple[int, int], report: Callable[..., None],
+) -> Opened:
     job.raise_if_cancelled()
     # On a Mac the graphics card draws; the software renderer is many times slower.
     # In Docker Chromium runs as root, where it has no sandbox of its own.
@@ -220,7 +365,7 @@ async def _draw(html: str, values: dict, out: Path, job: ExportJob) -> Opened:
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(args=args)
         try:
-            page = await browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
+            page = await browser.new_page(viewport={"width": size[0], "height": size[1]}, device_scale_factor=1)
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             await page.route("**/*", lambda route: _serve(route, html))
@@ -231,8 +376,8 @@ async def _draw(html: str, values: dict, out: Path, job: ExportJob) -> Opened:
                 opened = Opened.model_validate(await _within(START_TIMEOUT_SEC, "open()", page.evaluate(_OPEN, values)))
                 frames = max(1, round(opened.duration * opened.fps))
                 opened.duration = frames / opened.fps
-                _report(job, duration=opened.duration, fps=[opened.fps, 1], segments=[s.model_dump() for s in opened.segments()])
-                await _encode(page, opened.fps, frames, errors, out, job)
+                report(duration=opened.duration, fps=[opened.fps, 1], segments=[s.model_dump() for s in opened.segments()])
+                await _encode(page, opened.fps, frames, errors, out, job, size, lambda pct: report(percent=pct))
             except PlaywrightError as exc:
                 # "Failed to fetch" says less than the refusal reported a moment later.
                 await asyncio.sleep(0.1)
@@ -265,11 +410,13 @@ async def _photograph(page: Page) -> bytes:
     return await page.screenshot(type="png", animations="disabled")
 
 
-async def _encode(page: Page, fps: int, frames: int, errors: list[str], out: Path, job: ExportJob) -> None:
+async def _encode(
+    page: Page, fps: int, frames: int, errors: list[str], out: Path, job: ExportJob, size: tuple[int, int], on_percent: Callable[[int], None],
+) -> None:
     # Marked as sRGB, which it is: browsers show video marked as BT.709 lighter than the page was.
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-f", "image2pipe", "-framerate", str(fps), "-i", "pipe:0",
-           "-vf", f"scale={WIDTH}:{HEIGHT}:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=iec61966-2-1",
-           *h264_args(WIDTH, HEIGHT, Fraction(fps)), "-g", str(fps),  # a key frame a second, to seek quickly
+           "-vf", f"scale={size[0]}:{size[1]}:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=iec61966-2-1",
+           *h264_args(*size, Fraction(fps)), "-g", str(fps),  # a key frame a second, to seek quickly
            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-color_range", "tv",
            "-movflags", "+faststart", str(out)]
     with tempfile.TemporaryFile() as err:
@@ -284,7 +431,7 @@ async def _encode(page: Page, fps: int, frames: int, errors: list[str], out: Pat
                 if errors:
                     raise RuntimeError(errors[0])
                 proc.stdin.write(shot)
-                _report(job, percent=i * 100 // frames)
+                on_percent(i * 100 // frames)
             proc.stdin.close()
             proc.wait()
         except BrokenPipeError:

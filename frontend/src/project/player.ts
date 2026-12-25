@@ -5,7 +5,7 @@ import { clipAt, continues, durationOf, pictureOf, sourceTime, targetSize, type 
 import type { CanvasConfig } from "../captions/types";
 import type { Media, Source, Track } from "./types";
 
-export const usePlayer = create<{ time: number; playing: boolean; duration: number }>(() => ({ time: 0, playing: false, duration: 0 }));
+export const usePlayer = create<{ time: number; playing: boolean; duration: number; peeking: boolean }>(() => ({ time: 0, playing: false, duration: 0, peeking: false }));
 
 export type Plan = {
   placed: Placed[];
@@ -145,7 +145,7 @@ class Player {
     const back = this.decks[1 - this.front];
     if (m && !this.decks[this.front].shows(mediaUrl(m)) && back.shows(mediaUrl(m))) this.swap();
     this.stand(this.decks[this.front], this.index, sourceTime(plan.placed[this.index], t));
-    usePlayer.setState({ time: t });
+    usePlayer.setState({ time: t, peeking: false });
     this.layout();
     this.prepare();
     this.syncSounds(true);
@@ -155,6 +155,7 @@ class Player {
   /** Show a frame of a clip that may lie outside its edges, while they are dragged. */
   peek(clipIndex: number, source: number): void {
     this.pause();
+    usePlayer.setState({ peeking: true });
     this.index = clipIndex;
     this.stand(this.decks[this.front], clipIndex, source);
     this.layout();

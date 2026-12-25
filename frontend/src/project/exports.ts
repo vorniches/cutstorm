@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { downloadUrl, listExports, listen, startExports } from "./api";
 import { isPhone, useUploads } from "./media";
+import { useRedraws } from "./live";
 import { flush } from "./save";
 import { useSettings } from "./settings";
 import { notify, report, useEditor } from "./store";
@@ -65,6 +66,9 @@ export function notYet(outputs: Output[]): string | null {
   if (used.some(({ id }) => uploads[id] && uploads[id].state !== "done")) return "The export can start when the upload is finished.";
   if (used.some(({ id, words }) => words && media[id]?.status === "pending")) {
     return "Speech is still being recognised. Export when it is done, or turn the captions off.";
+  }
+  if (Object.values(useRedraws.getState()).some((r) => !r.error && outputs.some((o) => o.id === r.output))) {
+    return "A clip is being drawn with its new settings. The export can start when it is ready.";
   }
   return null;
 }

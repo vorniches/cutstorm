@@ -5,7 +5,7 @@ import { renameMedia } from "./ops";
 import type { Media, Output, Project } from "./types";
 
 export type View = "home" | "cut" | "join" | "edit" | "export";
-export type Panel = "words" | "captions" | "frame" | "sound" | "takes" | "pauses" | null;
+export type Panel = "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "pauses" | null;
 
 type State = {
   project: Project | null;
@@ -142,5 +142,7 @@ export const undo = () => !get().editedOn && !began && history().undo();
 export const redo = () => !get().editedOn && !began && history().redo();
 
 export const currentOutput = (s: State): Output | null => s.project?.outputs.find((o) => o.id === s.outputId) ?? null;
+/** A clip of the current output is drawn from a page. */
+export const hasLive = (s: State): boolean => !!currentOutput(s)?.clips.some((c) => s.media[c.media_id]?.live);
 
 (window as any).cutstorm = { useEditor };

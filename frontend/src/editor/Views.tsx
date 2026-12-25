@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { changeOutput, duplicateOutput, moveClip, removeOutput, removeSource, snapToWords, trim } from "../project/ops";
 import { chooseAgain, useUploads } from "../project/media";
 import { player, usePlayer } from "../project/player";
-import { currentOutput, edit, editOutput, gesture, set, useEditor } from "../project/store";
+import { currentOutput, edit, editOutput, gesture, hasLive, set, useEditor } from "../project/store";
 import { durationOf, placeOutput, transcriptOf } from "../project/timeline";
 import type { Media, Output } from "../project/types";
 import { addMedia, addMore, copyClip, deleteClip, go, known, makeShort, moveBy, splitHere, trimToHere } from "./actions";
@@ -297,6 +297,7 @@ export function EditStrip({ centred, showSound }: { centred: boolean; showSound:
 export function EditTools({ panels }: { panels: boolean }) {
   const { panel, editedOn } = useEditor();
   const output = useEditor(currentOutput);
+  const live = useEditor(hasLive);
   const none = !output?.clips.length || !!editedOn;
   const tab = (name: NonNullable<typeof panel>) => () => set({ panel: panel === name ? null : name });
   return (
@@ -309,6 +310,7 @@ export function EditTools({ panels }: { panels: boolean }) {
         <Tool icon="words" label="Words" onClick={tab("words")} active={panel === "words"} disabled={none} />
         <Tool icon="sound" label="Sound" onClick={tab("sound")} active={panel === "sound"} disabled={none} />
         <Tool icon="takes" label="Takes" onClick={tab("takes")} active={panel === "takes"} disabled={none} />
+        {live && <Tool icon="settings" label="Settings" onClick={tab("settings")} active={panel === "settings"} disabled={none} />}
       </>}
       <Tool icon="pauses" label="Pauses" onClick={tab("pauses")} active={panel === "pauses"} disabled={none} />
       <Tool icon="start" label="Start here" onClick={() => trimToHere("in")} disabled={none} id="trim-in-here" />

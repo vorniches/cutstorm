@@ -9,6 +9,7 @@ import { changeClip } from "../project/ops";
 import { frameOf, outputCaptions, placeOutput, pictureOf, targetSize, type Placed, type ShownSegment } from "../project/timeline";
 import type { Clip, Media, Output } from "../project/types";
 import { chosenClip } from "./actions";
+import { LiveFrame } from "./Live";
 import { Watermark } from "./Watermark";
 import { clock, Icon } from "./ui";
 
@@ -78,6 +79,7 @@ export function Stage() {
     <div className="stage-room" ref={frame} data-testid="stage">
       <div className="stage" style={{ width: tw * scale, height: th * scale, background: canvas.bg_color }} data-target={`${tw}x${th}`}>
         <div className="picture" ref={picture} />
+        {!cutting && <LiveFrame placed={placed} canvas={canvas} target={[tw, th]} scale={scale} />}
         <div className="touch" onClick={() => player.toggle()} data-testid="stage-touch" />
         {!cutting && panel === "frame" && !cropping && output && <Mover output={output} target={[tw, th]} scale={scale} />}
         {cropping && <Cropper crop={output!.canvas.custom} />}

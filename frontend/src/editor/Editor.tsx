@@ -1,20 +1,22 @@
 import { useEffect, useState } from "react";
 import logoUrl from "../assets/lockup.png";
-import { currentOutput, edit, editOutput, redo, set, undo, useEditor, type Panel, type View } from "../project/store";
+import { currentOutput, edit, editOutput, hasLive, redo, set, undo, useEditor, type Panel, type View } from "../project/store";
 import { followExports } from "../project/exports";
+import { followRedraws } from "../project/live";
 import { editHere } from "../project/save";
 import { report } from "../project/store";
 import { go, goHome } from "./actions";
 import { Exports } from "./Exports";
 import { Help, useKeys } from "./Keys";
 import { CaptionsPanel, closePanel, FramePanel, PausesPanel, SoundPanel } from "./Panels";
+import { SettingsPanel } from "./Live";
 import { Stage, Transport } from "./Stage";
 import { CutStrip, EditStrip, EditTools, MarkButton, OutputList, SourceTabs, Tiles, Uploads, useMarking } from "./Views";
 import { TakesPanel } from "./Takes";
 import { EditWords, PickWords } from "./Words";
 import { Choice, Icon, useWide } from "./ui";
 
-const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", pauses: "Pauses" };
+const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", settings: "Settings", pauses: "Pauses" };
 const VIEWS = [["cut", "Cut"], ["join", "Join"], ["edit", "Edit"]] as const;
 const VIEW_ICONS = { cut: "cut", join: "join", edit: "strip" };
 
@@ -37,6 +39,7 @@ function PanelBody({ panel }: { panel: NonNullable<Panel> }) {
   if (panel === "frame") return <FramePanel />;
   if (panel === "sound") return <SoundPanel />;
   if (panel === "takes") return <TakesPanel />;
+  if (panel === "settings") return <SettingsPanel />;
   return <PausesPanel />;
 }
 
@@ -69,9 +72,11 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   useKeys(marking);
   const id = useEditor((s) => s.project!.id);
   useEffect(() => followExports(id), [id]);
+  useEffect(() => followRedraws(id), [id]);
+  const live = useEditor(hasLive);
 
   // The panels of a wide window are tabs: one is always open.
-  const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound", "takes"];
+  const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound", "takes", ...(live ? ["settings" as const] : [])];
   useEffect(() => {
     if (wide && (view === "edit" || view === "join") && !panel) set({ panel: "words" });
     // eslint-disable-next-line react-hooks/exhaustive-deps

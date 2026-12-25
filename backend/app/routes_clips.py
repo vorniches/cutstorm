@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
@@ -56,6 +56,7 @@ def media_info(media_id: str) -> dict | None:
         "name": data.get("original_filename"),
         "is_audio_only": bool(data.get("is_audio_only")),
         "light": light.light_path(media_id).exists(),
+        "live": data.get("live"),
         **(data.get("probe") or _measured(media_id, path)),
         **{k: data.get(k) for k in ("duration", "width", "height", "language", "status", "percent", "error")},
         "segments": data.get("segments") or [],
@@ -226,6 +227,29 @@ def make_live(req: Live) -> dict:
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()[0]["msg"])
     return get_media(live.make_silence(timing, req.name))
+
+
+class LiveValues(BaseModel):
+    values: dict
+
+
+@router.post("/api/media/{media_id}/live")
+def change_live(media_id: str, req: LiveValues) -> dict:
+    """Draw the page of this media again with some of its values changed. Answers with the new media."""
+    validate_video_id(media_id)
+    made = live.change(media_id, req.values)
+    if made is None:
+        raise HTTPException(status_code=404, detail="this file was not made from a page")
+    return get_media(made)
+
+
+@router.get("/api/live/{code}")
+def get_live_page(code: str) -> HTMLResponse:
+    """A page for an iframe of the editor, cut off from everything as it is when it is drawn."""
+    found = live.page_for_editor(code)
+    if found is None:
+        raise HTTPException(status_code=404, detail="no such page")
+    return HTMLResponse(found[0], headers=found[1])
 
 
 @router.get("/api/media/{media_id}/light")
@@ -399,20 +423,27 @@ def _render(project: Project, output: Output, fmt: str, quality: str, render_url
     oid = output.id
     _report(oid, job, state="running")
     last = -1
+    drafts = [m for m in dict.fromkeys(c.media_id for c in output.clips) if live.unfinished(m)]
+    # Drawing takes most of the time when there is something to draw.
+    drawing = 80 if drafts else 0
 
-    def on_progress(pct: int) -> None:
+    def on_progress(pct: int, stage: str | None = None) -> None:
         nonlocal last
+        pct = pct if stage else drawing + pct * (100 - drawing) // 100
         if pct != last:
             last = pct
-            _report(oid, job, percent=min(pct, 99))
+            _report(oid, job, percent=min(pct, 99), stage=stage)
 
     out = output_path(oid)
     part = out.with_name(f"{oid}.part.mp4")
     try:
+        for i, m in enumerate(drafts):
+            job.raise_if_cancelled()
+            live.finish(m, job, lambda pct, i=i: on_progress(drawing * (i * 100 + pct) // (100 * len(drafts)), "drawing live clips"))
         job.raise_if_cancelled()
         request = one_file_request(project, output)
         if request is not None:
-            media = find_media_file(request.video_id)
+            media = storage.find_export_file(request.video_id)
             if media is None:
                 raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
             render_plan(plan_export(request, media), request, part, render_url, on_progress, job)
