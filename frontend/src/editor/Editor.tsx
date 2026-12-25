@@ -16,6 +16,8 @@ import { Choice, Icon, useWide } from "./ui";
 const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", pauses: "Pauses" };
 const VIEWS = [["cut", "Cut"], ["join", "Join"], ["edit", "Edit"]] as const;
 
+const touch = matchMedia("(pointer: coarse)").matches;
+
 function useHistory(): [boolean, boolean] {
   const read = (): [boolean, boolean] => {
     const h = useEditor.temporal.getState();
@@ -53,6 +55,8 @@ function EditedElsewhere() {
 
 export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   const wide = useWide();
+  // Under a finger the strip moves and the playhead stays.
+  const centred = !wide || touch;
   const { view, saving, panel, editedOn } = useEditor();
   const name = useEditor((s) => s.project!.name);
   const output = useEditor(currentOutput);
@@ -110,7 +114,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
 
         <section className="below">
           {view === "cut" && <>
-            <CutStrip open={marking.open} />
+            <CutStrip open={marking.open} centred={centred} />
             {!wide && <div className="scroll"><SourceTabs /><OutputList onOpen={openOutput} /></div>}
             <div className="cut-actions">
               {!wide && <button type="button" className="big" onClick={() => set({ panel: "words" })} data-testid="open-words"><Icon name="words" />Words</button>}
@@ -122,7 +126,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
             {wide && <div className="tool-row"><EditTools panels={false} />
               <button type="button" className={`icon fold${folded ? " folded" : ""}`} onClick={() => setFolded(!folded)} aria-label={folded ? "Show the sound" : "Hide the sound"} data-testid="fold-sound"><Icon name="fold" /></button>
             </div>}
-            <EditStrip centred={!wide} showSound={wide && !folded} />
+            <EditStrip centred={centred} showSound={wide && !folded} />
             {!wide && <EditTools panels />}
           </>}
         </section>

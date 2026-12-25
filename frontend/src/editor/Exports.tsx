@@ -20,7 +20,7 @@ export function ExportOne({ output, label = false }: { output: Output; label?: b
     return <Sure className="percent" question="Stop?" id="export-one-busy" onYes={() => void cancelExport(output.id).catch(report)}>{r.state === "queued" ? "Waiting" : `${r.percent} %`}</Sure>;
   }
   if (isFresh(r, format)) {
-    return <a className={`button primary ${look}`} href={downloadUrl(r.project_id, output.id, format)} download aria-label={`Save ${output.name}`} title="Save the finished video" data-testid="save-one"><Icon name="down" size={18} />{label && "Save"}</a>;
+    return <a className={`button done ${look}`} href={downloadUrl(r.project_id, output.id, format)} download aria-label={`Save ${output.name}`} title="Save the finished video" data-testid="save-one"><Icon name="down" size={18} />{label && "Save"}</a>;
   }
   return (
     <button type="button" className={look} disabled={starting} onClick={() => void exportOutputs([output], true)}
@@ -71,7 +71,7 @@ export function Exports() {
               </label>
               {busy && <button type="button" onClick={() => void cancelExport(o.id).catch(report)} data-testid="cancel-export">Cancel</button>}
               {r?.state === "done" && (
-                <a className={`button${r.stale ? "" : " primary"}`} href={downloadUrl(project.id, o.id, r.format)} download data-testid="save-file"><Icon name="down" size={16} />Save</a>
+                <a className={`button${r.stale ? "" : " done"}`} href={downloadUrl(project.id, o.id, r.format)} download data-testid="save-file"><Icon name="down" size={16} />Save</a>
               )}
               {!busy && outputs.length > 1 && !isFresh(r, format) && <ExportOne output={o} label />}
               {busy && <progress max={100} value={r.state === "queued" ? 0 : r.percent} />}

@@ -63,7 +63,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Drag tiles into order; formats, frame rates and sizes may differ
     - [x] Even out their volume
 - [x] **Edit** the clips
-    - [x] Timeline with frames and sound: split, trim, move, copy, delete
+    - [x] Timeline with frames and sound: split, trim, copy, delete; hold a clip to move it
     - [x] Aspect presets (source, 9:16, 16:9, 1:1, 4:5), with every clip moved, zoomed or shown whole in the frame
     - [x] Custom crop
     - [x] Remove pauses (threshold + padding)

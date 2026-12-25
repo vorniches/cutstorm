@@ -1,0 +1,8 @@
+Onest (https://github.com/nicholasbarrow/onest)
+Copyright (c) 2021-2024, Nikita Kanunnikov / Onest project authors.
+
+Licensed under the SIL Open Font License, Version 1.1.
+Full text: https://openfontlicense.org/open-font-license-official-text/
+
+The onest-*.woff2 files are subsets of the variable font (weights 400 to 800) from
+Google Fonts, kept here so that the page needs no network.

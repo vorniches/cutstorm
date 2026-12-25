@@ -8,6 +8,7 @@ import { durationOf, placeOutput, transcriptOf } from "../project/timeline";
 import type { Media, Output } from "../project/types";
 import { addMedia, addMore, copyClip, deleteClip, go, known, makeShort, moveBy, splitHere, trimToHere } from "./actions";
 import { ExportOne } from "./Exports";
+import { holdAndMove } from "./hold";
 import { LinkImport } from "./Home";
 import { usePlaced } from "./Stage";
 import { Strip, Thumb, type Mark } from "./Strip";
@@ -74,7 +75,7 @@ function marksOf(outputs: Output[], source: Media | null): Mark[] {
     .map((o) => ({ id: o.id, from: o.clips[0].in_sec, to: o.clips[0].out_sec, label: o.name }));
 }
 
-export function CutStrip({ open }: { open: number | null }) {
+export function CutStrip({ open, centred }: { open: number | null; centred: boolean }) {
   const project = useEditor((s) => s.project)!;
   const { sourceId, outputId, media, transcripts } = useEditor();
   const placed = usePlaced();
@@ -86,7 +87,7 @@ export function CutStrip({ open }: { open: number | null }) {
     const c = useEditor.getState().project!.outputs.find((o) => o.id === id)!.clips[0];
     player.seek(edge === "in" ? c.in_sec : c.out_sec);
   });
-  return <Strip placed={placed} media={media} centred={false} marks={marks} selected={outputId} onSelect={(id) => id !== "source" && set({ outputId: id })} open={open} {...drag} />;
+  return <Strip placed={placed} media={media} centred={centred} marks={marks} selected={outputId} onSelect={(id) => id !== "source" && set({ outputId: id })} open={open} {...drag} />;
 }
 
 function useTrim(onTrim: (id: string, edge: "in" | "out", at: number, pixel: number) => void, after?: (id: string, edge: "in" | "out") => void) {
@@ -126,7 +127,7 @@ export function MarkButton({ marking }: { marking: ReturnType<typeof useMarking>
   const time = usePlayer((s) => s.time);
   return (
     <div className="mark-row">
-      <button type="button" className={`big wide ${marking.open === null ? "primary" : "stop"}`} onClick={marking.press} disabled={!ready} data-testid="mark-button">
+      <button type="button" className={`big wide ${marking.open === null ? "strong" : "primary"}`} onClick={marking.press} disabled={!ready} data-testid="mark-button">
         {marking.open === null ? "Start clip here" : `End clip here, ${clock(Math.abs(time - marking.open), true)}`}
       </button>
       {marking.open !== null && <button type="button" className="icon big" onClick={marking.cancel} aria-label="Never mind" data-testid="mark-cancel"><Icon name="close" /></button>}
@@ -187,63 +188,33 @@ export function Tiles() {
   if (!output) return null;
   const at = output.clips.findIndex((c) => c.id === clipId);
 
-  /** Hold a tile, then move it. A mouse need not wait. */
   const hold = (e: React.PointerEvent, id: string) => {
     if (e.button !== 0 || useEditor.getState().editedOn) return;
-    const target = e.currentTarget as HTMLElement;
-    const { pointerId, clientX: x0, clientY: y0, pointerType } = e;
-    let live = false;
+    const { clientX: x0, clientY: y0 } = e;
     let done: (() => void) | null = null;
-    const start = () => {
-      live = true;
-      done = gesture();
-      target.setPointerCapture(pointerId);
-      navigator.vibrate?.(15);
-      setDrag({ id, x: 0, y: 0 });
-    };
-    const timer = pointerType === "mouse" ? undefined : setTimeout(start, 350);
-    // Once a tile is held the page must not scroll under it.
-    const still = (t: TouchEvent) => live && t.preventDefault();
-    const move = (m: PointerEvent) => {
-      const far = Math.hypot(m.clientX - x0, m.clientY - y0);
-      if (!live) {
-        if (pointerType === "mouse" && far > 5) start();
-        else if (far > 10) end();
-        return;
-      }
-      setDrag({ id, x: m.clientX - x0, y: m.clientY - y0 });
-      const over = [...grid.current!.querySelectorAll<HTMLElement>("[data-tile]")].find((t) => {
-        if (t.dataset.tile === id) return false;
-        const r = t.getBoundingClientRect();
-        return m.clientX > r.left && m.clientX < r.right && m.clientY > r.top && m.clientY < r.bottom;
-      });
-      grid.current!.querySelectorAll(".over").forEach((t) => t !== over && t.classList.remove("over"));
-      over?.classList.add("over");
-    };
-    const end = (u?: PointerEvent) => {
-      clearTimeout(timer);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", end);
-      window.removeEventListener("pointercancel", end);
-      target.removeEventListener("touchmove", still);
-      const over = grid.current?.querySelector<HTMLElement>(".over");
-      over?.classList.remove("over");
-      if (live && over && u?.type === "pointerup") {
-        editOutput((o) => moveClip(o, id, o.clips.findIndex((c) => c.id === over.dataset.tile)));
-      }
-      if (live) {
-        // Letting go is not a click.
-        const swallow = (c: Event) => c.stopPropagation();
-        target.addEventListener("click", swallow, true);
-        setTimeout(() => target.removeEventListener("click", swallow, true));
-      }
-      setDrag(null);
-      done?.();
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", end);
-    window.addEventListener("pointercancel", end);
-    target.addEventListener("touchmove", still, { passive: false });
+    holdAndMove(e, e.pointerType === "mouse", {
+      start: () => {
+        done = gesture();
+        setDrag({ id, x: 0, y: 0 });
+      },
+      move: (m) => {
+        setDrag({ id, x: m.clientX - x0, y: m.clientY - y0 });
+        const over = [...grid.current!.querySelectorAll<HTMLElement>("[data-tile]")].find((t) => {
+          if (t.dataset.tile === id) return false;
+          const r = t.getBoundingClientRect();
+          return m.clientX > r.left && m.clientX < r.right && m.clientY > r.top && m.clientY < r.bottom;
+        });
+        grid.current!.querySelectorAll(".over").forEach((t) => t !== over && t.classList.remove("over"));
+        over?.classList.add("over");
+      },
+      end: (dropped) => {
+        const over = grid.current?.querySelector<HTMLElement>(".over");
+        over?.classList.remove("over");
+        if (over && dropped) editOutput((o) => moveClip(o, id, o.clips.findIndex((c) => c.id === over.dataset.tile)));
+        setDrag(null);
+        done?.();
+      },
+    });
   };
 
   return (
@@ -293,7 +264,7 @@ export function Tiles() {
 export function EditStrip({ centred, showSound }: { centred: boolean; showSound: boolean }) {
   const project = useEditor((s) => s.project)!;
   const output = useEditor(currentOutput);
-  const { media, clipId, transcripts } = useEditor();
+  const { media, clipId, transcripts, editedOn } = useEditor();
   const placed = usePlaced();
   const drag = useTrim((id, edge, at, pixel) => {
     const o = currentOutput(useEditor.getState())!;
@@ -311,6 +282,14 @@ export function EditStrip({ centred, showSound }: { centred: boolean; showSound:
   if (!output) return null;
   return (
     <Strip placed={placed} media={media} centred={centred} selected={output.loop ? null : clipId} onSelect={(id) => set({ clipId: id })} {...drag}
+      onMove={output.loop || output.clips.length < 2 || editedOn ? undefined : (id, to) => {
+        editOutput((o) => moveClip(o, id, to));
+        set({ clipId: id });
+        requestAnimationFrame(() => {
+          const p = placeOutput(currentOutput(useEditor.getState())!, known()).find((x) => x.clip.id === id);
+          if (p) player.seek(p.start);
+        });
+      }}
       output={output} showSound={showSound} linked={(id) => project.sources.find((s) => s.media_id === id)?.linked_tracks ?? []} />
   );
 }
