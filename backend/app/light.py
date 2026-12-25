@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import storage
 from .ffmpeg_graph import to_sdr
-from .transcribe import ProbeInfo, probe
+from .transcribe import ProbeInfo, probe, sound_input
 
 log = logging.getLogger("cutstorm")
 
@@ -62,7 +62,7 @@ def _build(media_id: str) -> None:
                 part.replace(dst)
             return
         subprocess.run(
-            ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
+            ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", *sound_input(src), "-map", "0:v:0", "-map", "0:a:0?",
              "-vf", ",".join(chain), "-c:v", "libx264", "-preset", "veryfast", "-crf", "25",
              "-force_key_frames", "expr:gte(t,n_forced*0.5)", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", str(part)],
@@ -88,7 +88,7 @@ def _build_clear(src: Path, info: ProbeInfo, chain: str, out: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix="cutstorm-clear-") as tmp:
         between, made = Path(tmp) / "a.mov", Path(tmp) / "b.mov"
         for cmd in (
-            ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", *info.reader, "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
+            ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", *info.reader, *sound_input(src), "-map", "0:v:0", "-map", "0:a:0?",
              "-vf", f"{chain},format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-c:a", "pcm_s16le", str(between)],
             [tool, "--preset", "PresetHEVCHighestQualityWithAlpha", "--source", str(between), "--output", str(made)],
         ):
@@ -134,7 +134,7 @@ def sheet(media_id: str, number: int, duration: float) -> Path | None:
 def loudness(path: Path) -> float | None:
     """Loudness of a file in LUFS. None when it has no sound, or only silence."""
     done = subprocess.run(
-        ["ffmpeg", "-nostats", "-nostdin", "-i", str(path), "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+        ["ffmpeg", "-nostats", "-nostdin", *sound_input(path), "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
         capture_output=True, text=True, errors="replace",
     )
     found = re.findall(r"^\s+I:\s+(-?[\d.]+) LUFS", done.stderr, flags=re.M)

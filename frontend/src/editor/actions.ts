@@ -8,7 +8,7 @@ import { addFiles, evenOutNew, placeLater, sendUploads, take, uploadVideo, watch
 import { carryPins, wordsIn, wordsOf } from "../project/pins";
 import { divideInto, lineOf, respell } from "../project/line";
 import {
-  clipAt, durationOf, frameOf, lengthOf, moveAt, movesOf, outputFps, pinAt, placeEffects, placeInserts, placeMoves, placeOutput, sourceTime, targetSize, transcriptOf,
+  clipAt, durationOf, frameOf, lengthOf, moveAt, movesOf, outputFps, pinAt, placeEffects, placeInserts, placeMoves, placeTracks, type Heard, placeOutput, sourceTime, targetSize, transcriptOf,
   type Placed, type PlacedMove, type Shown,
 } from "../project/timeline";
 import { getMedia, hitOf, speechOf, uploadPicture, uploadTrack, type Reading } from "../project/api";
@@ -292,12 +292,12 @@ export function chooseMove(id: string): void {
 
 // ---------- inserts and sound effects ----------
 
-export type Layer = { placed: Placed[]; moves: PlacedMove[]; inserts: Shown[]; effects: { effect: Effect; start: number }[] };
+export type Layer = { placed: Placed[]; moves: PlacedMove[]; inserts: Shown[]; effects: { effect: Effect; start: number }[]; heard: Heard[] };
 
 /** What lies over the clips, in output time. */
 export function layerOf(output: Output, placed: Placed[]): Layer {
   const fps = outputFps(output.clips, known());
-  return { placed, moves: placeMoves(placed), inserts: placeInserts(placed, fps, output.inserts), effects: placeEffects(placed, fps, output.effects) };
+  return { placed, moves: placeMoves(placed), inserts: placeInserts(placed, fps, output.inserts), effects: placeEffects(placed, fps, output.effects), heard: placeTracks(placed, fps, output.tracks) };
 }
 
 /** The moment at `t`, on the edge of a word when one is near. */

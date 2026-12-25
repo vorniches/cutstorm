@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from app import timeline
+from app import sound, timeline
 from app.models import Segment
-from app.projects import Clip, Effect, Fit, Frame, Insert
+from app.projects import Clip, Effect, Fit, Frame, Insert, Output, Project, Track
 
 CASES = json.loads((Path(__file__).parent / "cases" / "timeline_cases.json").read_text())
 
@@ -40,6 +40,20 @@ def test_captions(case):
 def test_framed(case):
     src, target, *rest = case["args"]
     assert timeline.framed(tuple(src), tuple(target), *rest) == pytest.approx(case["rect"], abs=0.01)
+
+
+@pytest.mark.parametrize("case", CASES["sound"], ids=lambda c: c["name"])
+def test_sound(case):
+    clips = _clips(case)
+    placed = timeline.place(clips, Fraction(*case["fps"]))
+    heard = timeline.Pins(clips, placed).tracks([Track(**t) for t in case["tracks"]])
+    assert [[h.track.id, h.start, h.end] for h in heard] == [[i, pytest.approx(a), pytest.approx(b)] for i, a, b in case["heard"]]
+    out = Output(id="0" * 16, clips=clips, source_volume=case["source_volume"])
+    project = Project(id="0" * 16, sources=case["sources"], outputs=[out])
+    voice = timeline.voices(placed, heard, project, out, lambda i: case["spoken"].get(i, []))
+    assert voice == [tuple(pytest.approx(v) for v in x) for x in case["voice"]]
+    corners = sound.ducking(voice, case["depth"])
+    assert corners == [tuple(pytest.approx(v) for v in x) for x in case["corners"]]
 
 
 @pytest.mark.parametrize("case", CASES["region"], ids=lambda c: c["name"])

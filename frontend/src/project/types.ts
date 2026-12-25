@@ -6,6 +6,20 @@ export type Track = {
   id: string; name: string | null; duration: number | null; volume: number;
   /** Only for linked tracks: a time of the video plus this is the same moment of the track. */
   offset: number;
+  /** Of a cleaned voice: the track it was made from, or "source" for the sound of the video. */
+  raw?: string | null;
+  /** The rest is only for sound under a whole output. Music steps back under a voice; clips always are one. */
+  role?: "voice" | "music" | null;
+  /** When it is heard: a moment of a clip, or seconds of the output. No end: as long as there is sound. */
+  start?: Pin | number;
+  end?: Pin | number | null;
+  /** Where in the file it begins, and whether it begins again when the file is over. */
+  in_sec?: number;
+  loop?: boolean;
+  fade_in?: number;
+  fade_out?: number;
+  /** By how many dB it steps back while somebody speaks. */
+  duck?: number;
 };
 
 /** How a recording is shifted (in widths and heights) and enlarged around its middle, to lie where another picture did.
@@ -132,6 +146,8 @@ export type Output = {
   even_volume: boolean;
   inserts: Insert[];
   effects: Effect[];
+  /** Bring the finished sound to this loudness, in LUFS. */
+  loudness?: number | null;
 };
 
 export type Project = {

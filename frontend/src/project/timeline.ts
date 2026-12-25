@@ -1,7 +1,7 @@
 /** The same as backend/app/timeline.py, for the preview. Both are tested against
  * backend/tests/cases/timeline_cases.json. */
 import type { CanvasConfig, Segment, Word } from "../captions/types";
-import type { Clip, Effect, Fit, Frame, Insert, Media, Move, Output, Pin, Project, Source } from "./types";
+import type { Clip, Effect, Fit, Frame, Insert, Media, Move, Output, Pin, Project, Source, Track } from "./types";
 
 export type Fps = [number, number];
 export type Placed = { clip: Clip; firstFrame: number; frames: number; start: number; end: number };
@@ -88,6 +88,9 @@ export type Shown = {
   fps: Fps; before: number; after: number; from: number; to: number;
 };
 
+/** Sound under the output, in seconds of it. */
+export type Heard = { track: Track; start: number; end: number };
+
 /** Finds pinned moments in the output. */
 class Pins {
   private where = new Map<string, number>();
@@ -141,12 +144,94 @@ class Pins {
       return [{ effect, start: p.start + effect.at.at - p.clip.in_sec - effect.lead }];
     });
   }
+
+  /** A moment whose clip is gone is the start or the end of all. */
+  tracks(list: Track[]): Heard[] {
+    const total = (this.total * this.fps[1]) / this.fps[0];
+    const time = (at: Pin | number | null | undefined, otherwise: number): number => {
+      if (typeof at === "number") return at;
+      const i = at ? this.where.get(at.clip) : undefined;
+      return at && i !== undefined ? (this.frame(i, at.at) * this.fps[1]) / this.fps[0] : otherwise;
+    };
+    return list.flatMap((track) => {
+      const start = time(track.start, 0);
+      let end = Math.min(time(track.end, total), total);
+      if (!track.loop && track.duration != null) end = Math.min(end, start + track.duration - (track.in_sec ?? 0));
+      return end > start ? [{ track, start, end }] : [];
+    });
+  }
 }
 
 /** The inserts in the order they are laid over each other. Of one that is partly cut away, the rest is shown. */
 export const placeInserts = (placed: Placed[], fps: Fps, inserts: Insert[]): Shown[] => new Pins(placed, fps).inserts(inserts);
 /** The effects that are heard, and when they start. That can be before the output does. */
 export const placeEffects = (placed: Placed[], fps: Fps, effects: Effect[]) => new Pins(placed, fps).effects(effects);
+
+export const placeTracks = (placed: Placed[], fps: Fps, tracks: Track[]): Heard[] => new Pins(placed, fps).tracks(tracks);
+
+export type Span = [start: number, end: number];
+
+/** When somebody speaks in an output: in its clips, and in the sound under it that is a voice. `spoken` gives that
+ * for a file. */
+export function voices(placed: Placed[], heard: Heard[], sources: Source[], sourceVolume: number, spoken: (file: string) => Span[]): Span[] {
+  const out: Span[] = [];
+  const add = (file: string, start: number, end: number, shift: number) => {
+    for (const [from, to] of spoken(file)) {
+      const [a, b] = [Math.max(from, start), Math.min(to, end)];
+      if (b - a > 0.02) out.push([a + shift, b + shift]);
+    }
+  };
+  for (const p of placed) {
+    const { clip } = p;
+    const source = sources.find((s) => s.media_id === clip.media_id);
+    if (clip.volume === 0) continue;
+    if (sourceVolume * (source?.volume ?? 1) > 0) add(clip.media_id, clip.in_sec, clip.out_sec, p.start - clip.in_sec);
+    for (const t of source?.linked_tracks ?? []) {
+      if (t.volume > 0) add(t.id, clip.in_sec + t.offset, clip.out_sec + t.offset, p.start - clip.in_sec - t.offset);
+    }
+  }
+  for (const { track: t, start, end } of heard) {
+    const from = t.in_sec ?? 0;
+    if (t.role === "voice" && t.volume > 0) add(t.id, from, from + end - start, start - from);
+  }
+  return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+
+/** Music is down when the first word starts, and takes its time to come back. The same as backend/app/sound.py. */
+const DOWN = 0.3;
+const HOLD = 0.4;
+const UP = 0.9;
+
+export type Corner = [time: number, dB: number];
+
+/** The gain of music under a voice: corners of a line, straight between them, flat outside of them. */
+export function ducking(voice: Span[], depth: number): Corner[] {
+  const corners: Corner[] = [];
+  let end = -Infinity;
+  for (const [a, b] of voice) {
+    if (corners.length && a <= end) {
+      end = Math.max(end, b + HOLD);
+      continue;
+    }
+    const gap = a - end;
+    if (corners.length && gap < DOWN + UP) {
+      // It does not get all the way up before the next words.
+      corners.push([end, -depth], [end + (gap * UP) / (DOWN + UP), -depth * (1 - gap / (DOWN + UP))], [a, -depth]);
+    } else {
+      if (corners.length) corners.push([end, -depth], [end + UP, 0]);
+      corners.push([a - DOWN, 0], [a, -depth]);
+    }
+    end = b + HOLD;
+  }
+  return corners.length ? [...corners, [end, -depth], [end + UP, 0]] : [];
+}
+
+/** Both fades, shortened when there is no room for them. */
+export function faded(length: number, fadeIn: number, fadeOut: number): [number, number] {
+  const both = fadeIn + fadeOut;
+  const k = both > 0 ? Math.min(1, length / both) : 1;
+  return [fadeIn * k, fadeOut * k];
+}
 
 /** Where an insert lands in the target. */
 export function laid(src: [number, number], target: [number, number], mode: "fill" | "fit", x: number, y: number, size: number): Rect {

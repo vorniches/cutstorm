@@ -23,6 +23,7 @@ from .export_jobs import ExportJob
 from .ffmpeg_graph import audio_mix, loop_filters
 from .models import Canvas, Position, Segment, Size, Style
 from .overlay_timing import overlay_states
+from .transcribe import sound_input
 from .video_codec import h264_args
 
 log = logging.getLogger(__name__)
@@ -196,7 +197,7 @@ def _ffmpeg_cmd_video(
         cmd += ["-ss", f"{trim_in:.3f}"]
     if trim_duration is not None and trim_duration > 0.0:
         cmd += ["-t", f"{trim_duration:.3f}"]
-    cmd += ["-i", str(source)]
+    cmd += sound_input(source)
     cmd += [
         "-f", "image2pipe",
         "-framerate", str(fps),
@@ -209,7 +210,7 @@ def _ffmpeg_cmd_video(
         # truncate them prematurely under non-loop mode too.
         if loop is None and trim_duration is not None and trim_duration > 0.0:
             cmd += ["-t", f"{trim_duration:.3f}"]
-        cmd += ["-i", str(path)]
+        cmd += sound_input(path)
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]",
@@ -259,14 +260,14 @@ def _ffmpeg_cmd_audio_only(
         cmd += ["-ss", f"{trim_in:.3f}"]
     if trim_duration is not None and trim_duration > 0.0:
         cmd += ["-t", f"{trim_duration:.3f}"]
-    cmd += ["-i", str(audio),
+    cmd += [*sound_input(audio),
             "-f", "image2pipe",
             "-framerate", str(fps),
             "-i", "pipe:0"]
     for path, _vol in extras:
         if trim_duration is not None and trim_duration > 0.0:
             cmd += ["-t", f"{trim_duration:.3f}"]
-        cmd += ["-i", str(path)]
+        cmd += sound_input(path)
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]",

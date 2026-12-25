@@ -6,7 +6,7 @@ import { changeEffect, changeInsert, changePins, confirmPlace, isPin, removeItem
 import { wordsOf } from "../project/pins";
 import { player, usePlayer } from "../project/player";
 import { currentOutput, editOutput, gesture, report, set, useEditor } from "../project/store";
-import { frameNumber, laid, outputFps, placeEffects, placeInserts, placeMoves, pose, transcriptOf, type Placed, type Shown } from "../project/timeline";
+import { frameNumber, laid, outputFps, placeEffects, placeInserts, placeMoves, placeTracks, pose, transcriptOf, type Placed, type Shown } from "../project/timeline";
 import type { Insert, Media, Motion, Output, Pin } from "../project/types";
 import { Page, PAGE } from "./Live";
 import { redrawKey, useRedraws, valuesOf } from "../project/live";
@@ -21,11 +21,11 @@ const SHORTEST = 0.1;
 /** What lies over the clips of the current output. */
 export function useLayer(output: Output | null, placed: Placed[]): Layer {
   const media = useEditor((s) => s.media);
-  const { clips, inserts, effects } = output ?? { clips: [], inserts: [], effects: [] };
+  const { clips, inserts, effects, tracks } = output ?? { clips: [], inserts: [], effects: [], tracks: [] };
   return useMemo(() => {
     const fps = outputFps(clips, media as Record<string, Media>);
-    return { placed, moves: placeMoves(placed), inserts: placeInserts(placed, fps, inserts), effects: placeEffects(placed, fps, effects) };
-  }, [placed, clips, inserts, effects, media]);
+    return { placed, moves: placeMoves(placed), inserts: placeInserts(placed, fps, inserts), effects: placeEffects(placed, fps, effects), heard: placeTracks(placed, fps, tracks) };
+  }, [placed, clips, inserts, effects, tracks, media]);
 }
 
 // ---------- on the video ----------
@@ -109,12 +109,12 @@ function placeOf(i: Insert, m: Media, target: [number, number]): React.CSSProper
 
 function InsertVideo({ x, m }: { x: Shown; m: Media }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const { in_sec, volume } = x.insert;
+  const { in_sec } = x.insert;
   const { from: start, to: end } = x;
   useEffect(() => {
     const el = ref.current!;
-    el.muted = volume === 0;
-    el.volume = volume;
+    // Its sound comes from the mixer.
+    el.muted = true;
     /** Keep to the clips. The last frame stays when the file is over. */
     const sync = () => {
       const { time, playing } = usePlayer.getState();
@@ -125,12 +125,7 @@ function InsertVideo({ x, m }: { x: Shown; m: Media }) {
       const runs = seen && playing && at < last;
       if (Math.abs(el.currentTime - at) > (runs ? 0.15 : 0.01)) el.currentTime = at;
       if (!runs) el.pause();
-      else if (el.paused) {
-        void el.play().catch((err) => {
-          // A phone may refuse a sound nobody has tapped on.
-          if (err?.name === "NotAllowedError") el.muted = true;
-        });
-      }
+      else if (el.paused) void el.play().catch(() => {});
     };
     // The copy a browser can play may still be made.
     const again = () => setTimeout(() => el.isConnected && el.load(), 1500);
@@ -145,7 +140,7 @@ function InsertVideo({ x, m }: { x: Shown; m: Media }) {
       el.removeEventListener("error", again);
       el.pause();
     };
-  }, [in_sec, volume, start, end]);
+  }, [in_sec, start, end]);
   return <video ref={ref} src={mediaUrl(m)} playsInline preload="auto" disablePictureInPicture />;
 }
 

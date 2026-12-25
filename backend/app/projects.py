@@ -28,6 +28,23 @@ LINKED_TOLERANCE_SEC = 0.5
 projects_lock = threading.RLock()
 
 
+class Was(BaseModel):
+    """Where something was before its word went missing."""
+    media_id: str = Field(pattern=ID)
+    at: float = Field(ge=0.0)
+
+
+class Pin(BaseModel):
+    """A moment of a clip as a time in its source, so cutting around it does not move it."""
+    clip: str = Field(min_length=1, max_length=64)
+    at: float = Field(ge=0.0)
+    # Set while its place is a guess: there it goes back to when the old take returns.
+    was: Was | None = None
+
+
+Seconds = Annotated[float, Field(ge=0.0)]
+
+
 class Track(BaseModel):
     id: str = Field(pattern=ID)
     name: str | None = None
@@ -35,6 +52,25 @@ class Track(BaseModel):
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
     # Only for linked tracks: a time of the video plus this is the same moment of the track.
     offset: float = 0.0
+    # Of a cleaned voice: the track it was made from, or "source" for the sound of the video.
+    raw: str | None = Field(default=None, pattern=r"^(source|[a-f0-9]{16})$")
+    # The rest is only for sound under a whole output. Music steps back under a voice; clips always are one.
+    role: Literal["voice", "music"] | None = None
+    # When it is heard: a moment of a clip, or seconds of the output. No end: as long as there is sound.
+    start: Pin | Seconds = 0.0
+    end: Pin | Seconds | None = None
+    # Where in the file it begins, and whether it begins again when the file is over.
+    in_sec: float = Field(default=0.0, ge=0.0)
+    loop: bool = False
+    fade_in: float = Field(default=0.0, ge=0.0, le=60.0)
+    fade_out: float = Field(default=0.0, ge=0.0, le=60.0)
+    # By how many dB it steps back while somebody speaks.
+    duck: float = Field(default=0.0, ge=0.0, le=60.0)
+
+    @property
+    def plain(self) -> bool:
+        """It just plays from the beginning to the end."""
+        return self.start == 0 and self.end is None and not (self.in_sec or self.loop or self.fade_in or self.fade_out or self.duck)
 
 
 class Fit(BaseModel):
@@ -61,7 +97,7 @@ class Source(BaseModel):
 
     def plain_sound(self, in_sec: float) -> bool:
         """The one-file form can say how it sounds: linked tracks start with the clip."""
-        return self.volume == 1.0 and not any(t.offset or in_sec > 0 for t in self.linked_tracks)
+        return self.volume == 1.0 and not any(t.offset or t.raw or in_sec > 0 for t in self.linked_tracks)
 
 
 class Frame(BaseModel):
@@ -70,12 +106,6 @@ class Frame(BaseModel):
     x: float = Field(default=50.0, ge=0.0, le=100.0)
     y: float = Field(default=50.0, ge=0.0, le=100.0)
     zoom: float = Field(default=1.0, ge=1.0, le=8.0)
-
-
-class Was(BaseModel):
-    """Where something was before its word went missing."""
-    media_id: str = Field(pattern=ID)
-    at: float = Field(ge=0.0)
 
 
 class Move(BaseModel):
@@ -140,14 +170,6 @@ class Captions(BaseModel):
     style: Style = Field(default_factory=Style)
     position: Position = Field(default_factory=Position)
     size: Size = Field(default_factory=Size)
-
-
-class Pin(BaseModel):
-    """A moment of a clip as a time in its source, so cutting around it does not move it."""
-    clip: str = Field(min_length=1, max_length=64)
-    at: float = Field(ge=0.0)
-    # Set while its place is a guess: there it goes back to when the old take returns.
-    was: Was | None = None
 
 
 class Motion(BaseModel):
@@ -216,6 +238,12 @@ class Output(BaseModel):
     # What lies over the clips. An item pinned to a clip that is not there is left out.
     inserts: list[Insert] = Field(default_factory=list)
     effects: list[Effect] = Field(default_factory=list)
+    # Bring the finished sound to this loudness, in LUFS. -14 is what YouTube plays at.
+    loudness: float | None = Field(default=None, ge=-40.0, le=-6.0)
+
+    @property
+    def plain_sound(self) -> bool:
+        return self.loudness is None and all(t.plain for t in self.tracks)
 
 
 class Project(BaseModel):
@@ -330,10 +358,10 @@ def references() -> tuple[set[str], set[str], set[str]]:
     for p in stored():
         for s in p.sources:
             media.add(s.media_id)
-            tracks.update(t.id for t in s.linked_tracks)
+            tracks.update(i for t in s.linked_tracks for i in (t.id, t.raw) if i and i != "source")
         for o in p.outputs:
             outputs.add(o.id)
-            tracks.update(t.id for t in o.tracks)
+            tracks.update(i for t in o.tracks for i in (t.id, t.raw) if i)
             media.update(i.media_id for i in o.inserts)
             tracks.update(e.track_id for e in o.effects)
     return media, tracks, outputs
@@ -355,6 +383,7 @@ def delete_media(media_id: str) -> None:
         storage.preview_path(media_id, ext).unlink(missing_ok=True)
         storage.final_path(media_id, ext).unlink(missing_ok=True)
     light.light_path(media_id).unlink(missing_ok=True)
+    (storage.OUTPUTS_DIR / f"sound_{media_id}.json").unlink(missing_ok=True)
     for sheet in storage.OUTPUTS_DIR.glob(f"thumbs_{media_id}_*.jpg"):
         sheet.unlink(missing_ok=True)
 
@@ -420,7 +449,7 @@ def to_state(project: Project) -> ProjectState | None:
     if len(project.outputs) != 1 or len(project.sources) != 1:
         return None
     output, source = project.outputs[0], project.sources[0]
-    if len(output.clips) != 1 or source.media_id != project.id or output.inserts or output.effects:
+    if len(output.clips) != 1 or source.media_id != project.id or output.inserts or output.effects or not output.plain_sound:
         return None
     clip = output.clips[0]
     if clip.frame is not None or clip.moves or clip.volume != 1.0 or clip.takes or clip.line or project.fit_of(clip) or not source.plain_sound(clip.in_sec):

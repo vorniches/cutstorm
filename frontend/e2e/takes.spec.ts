@@ -59,9 +59,10 @@ test("a chosen take plays", async ({ page }) => {
     const { player, usePlayer } = (window as any).cutstormPlayer;
     return { time: usePlayer.getState().time, at: player.decks[player.front].el.currentTime };
   });
-  await expect.poll(async () => (await now()).time).toBeGreaterThan(0.2);
+  await expect.poll(async () => (await now()).time).toBeGreaterThan(0.6);
   const { time, at } = await now();
-  expect(at - time).toBeCloseTo(0.25, 1);
+  // The first start is a guess of how long the browser takes to begin.
+  expect(Math.abs(at - time - 0.25)).toBeLessThan(0.09);
 });
 
 test("a separate microphone is put in time and replaces the camera", async ({ page }) => {
@@ -80,11 +81,11 @@ test("a separate microphone is put in time and replaces the camera", async ({ pa
   const [picture, sound, muted] = await page.evaluate(() => {
     const { player } = (window as any).cutstormPlayer;
     const deck = player.decks[player.front].el;
-    const { el } = [...player.sounds.values()][0];
-    return [deck.currentTime, el.currentTime, deck.muted];
+    const [lane] = player.mixer.lanes.filter((l: any) => l.volume);
+    return [deck.currentTime, lane.from + player.mixer.time() - lane.start, deck.muted];
   });
   expect(muted).toBe(true);
-  expect(Math.abs(sound - picture - source.linked_tracks[0].offset)).toBeLessThan(0.12);
+  expect(Math.abs(sound - picture - source.linked_tracks[0].offset)).toBeLessThan(0.08);
   await page.getByTestId("play").click();
 
   await panel(page, "sound");

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { call } from "../project/api";
 import { player, usePlayer } from "../project/player";
 import { useUploads } from "../project/media";
-import type { Placed } from "../project/timeline";
+import { outputFps, placeTracks, type Placed } from "../project/timeline";
 import type { Media, Output, Source, Track } from "../project/types";
 import type { Layer } from "./actions";
 import { holdAndMove } from "./hold";
@@ -458,7 +458,7 @@ function Sounds({ output, placed, media, source, pps, pad }: {
   output: Output; placed: Placed[]; media: Record<string, Media | null>; source: (id: string) => Source | undefined; pps: number; pad: number;
 }) {
   const uploads = useUploads();
-  const total = placed[placed.length - 1]?.end ?? 0;
+  const under = placeTracks(placed, outputFps(output.clips, media as Record<string, Media>), output.tracks);
   const own = new Map<string, Track>();
   for (const p of placed) for (const t of source(p.clip.media_id)?.linked_tracks ?? []) own.set(t.id, t);
   const heard = (p: Placed) => !!media[p.clip.media_id]?.has_audio && (source(p.clip.media_id)?.volume ?? 1) > 0;
@@ -486,9 +486,21 @@ function Sounds({ output, placed, media, source, pps, pad }: {
         );
       })))}
       {output.tracks.map((t) => row(t.id, t.name ?? "Track", (
-        <div className="bar" style={{ left: pad, width: Math.min(total, t.duration ?? total) * pps }}>
-          <Wave path={`extra/${t.id}`} from={0} to={t.duration ? Math.min(1, total / t.duration) : 1} />
-        </div>
+        under.filter((h) => h.track === t).flatMap(({ start, end }) => {
+          const long = t.duration || end - start;
+          const parts: ReactNode[] = [];
+          let from = t.in_sec ?? 0;
+          for (let at = start; at < end - 1e-3 && parts.length < 200; from = 0) {
+            const count = Math.min(end - at, Math.max(0.05, long - (from % long)));
+            parts.push(
+              <div key={parts.length} className="bar" data-testid="track-bar" style={{ left: pad + at * pps, width: count * pps }}>
+                <Wave path={`extra/${t.id}`} from={(from % long) / long} to={((from % long) + count) / long} />
+              </div>,
+            );
+            at += count;
+          }
+          return parts;
+        })
       )))}
     </div>
   );

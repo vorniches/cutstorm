@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -11,6 +12,8 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, Optional
+
+import numpy as np
 
 from .models import Segment, Word
 
@@ -87,6 +90,28 @@ def probe(video: Path) -> ProbeInfo:
         alpha=vid.get("codec_name") != "gif" and (
             {k.lower(): v for k, v in vid.get("tags", {}).items()}.get("alpha_mode") == "1" or bool(_SEE_THROUGH.match(vid.get("pix_fmt") or ""))),
     )
+
+
+@functools.lru_cache(maxsize=1)
+def _has_libopus() -> bool:
+    return " libopus " in subprocess.run(["ffmpeg", "-hide_banner", "-decoders"], capture_output=True, text=True).stdout
+
+
+@functools.lru_cache(maxsize=1024)
+def _is_opus(path: str, _changed: int) -> bool:
+    done = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path],
+                          capture_output=True, text=True)
+    return done.stdout.strip() == "opus"
+
+
+def sound_input(path: Path) -> list[str]:
+    """How ffmpeg is told to read a file for its sound. Its own decoder of Opus puts loud bursts into what
+    Chrome records from a microphone; the library that Opus comes from does not."""
+    try:
+        opus = _has_libopus() and _is_opus(str(path), Path(path).stat().st_mtime_ns)
+    except OSError:
+        opus = False
+    return [*(["-c:a", "libopus"] if opus else []), "-i", str(path)]
 
 
 def probe_pixels(path: Path) -> str | None:
@@ -330,6 +355,16 @@ def _synthesize_words(text: str, start: float, end: float) -> list[Word]:
     ]
 
 
+def _speech(path: Path) -> "str | np.ndarray":
+    """What Whisper gets. It would read a file itself, but Opus with the wrong decoder."""
+    how = sound_input(path)
+    if how[0] == "-i":
+        return str(path)
+    done = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", *how, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                          capture_output=True, check=True)
+    return np.frombuffer(done.stdout, np.int16).astype(np.float32) / 32768
+
+
 def _raw_transcribe_stream(
     video: Path,
     language: Optional[str],
@@ -339,7 +374,7 @@ def _raw_transcribe_stream(
     model = _get_fw_model(model_name)
     lang = None if language in (None, "auto") else language
     segments, info = model.transcribe(
-        str(video),
+        _speech(video),
         language=lang,
         beam_size=5,
         # Anti-hallucination / anti-cross-lingual-leak: both taken from the

@@ -11,7 +11,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import peaks as peaks_mod, storage, thumbnails as thumbs_mod
-from .ingest import store_extra_audio
+from .ingest import preview_missing, store_extra_audio
 from .models import ExtraAudioResponse
 from .storage import (
     MIME_BY_EXT,
@@ -75,6 +75,7 @@ def api_video(video_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="video not found")
     ext = path.suffix.lstrip(".").lower()
     mime = MIME_BY_EXT.get(ext, "application/octet-stream")
+    preview_missing(video_id, path)
     return FileResponse(path, media_type=mime)
 
 

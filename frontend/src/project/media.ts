@@ -29,7 +29,7 @@ export const setOnPhone = (v: boolean) => (onPhone = v);
 export const isPhone = () => onPhone;
 
 /** Safari shows transparency in HEVC only, and the small copy is that. Every browser on an iPhone is Safari. */
-const safari = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent);
+export const safari = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent);
 const wantsLight = (m: Media) => !m.picture && !m.is_audio_only && (m.alpha ? safari : onPhone);
 
 export function mediaUrl(m: Media): string {

@@ -10,7 +10,7 @@ from fractions import Fraction
 from typing import Callable
 
 from .models import Segment, Word
-from .projects import Clip, Effect, Fit, Frame, Insert, Pin
+from .projects import Clip, Effect, Fit, Frame, Insert, Output, Pin, Project, Track
 
 # Clips this close together show the source without a cut.
 JOIN_EPS = 1e-3
@@ -86,6 +86,14 @@ class Shown:
         return self.before + self.frames + self.after
 
 
+@dataclass(frozen=True)
+class Heard:
+    """Sound under the output, in seconds of it."""
+    track: Track
+    start: float
+    end: float
+
+
 class Pins:
     """Finds pinned moments in the output. `placed` may have split clips put back together."""
 
@@ -139,6 +147,54 @@ class Pins:
                 if clip.in_sec <= e.at.at <= clip.out_sec:
                     out.append((e, p.start + e.at.at - p.clip.in_sec - e.lead))
         return out
+
+
+    def tracks(self, tracks: list[Track]) -> list[Heard]:
+        """The sound under the output, and when it is heard. A moment whose clip is gone is the start or the end of all."""
+        fps = next((p.fps for _, p in self._where.values()), Fraction(1))
+        total = float(self._total / fps)
+
+        def time(at: Pin | float | None, otherwise: float) -> float:
+            if isinstance(at, Pin):
+                return float(self._frame(at.clip, at.at) / fps) if at.clip in self._where else otherwise
+            return otherwise if at is None else at
+
+        out = []
+        for t in tracks:
+            start, end = time(t.start, 0.0), min(time(t.end, total), total)
+            if not t.loop and t.duration is not None:
+                end = min(end, start + t.duration - t.in_sec)
+            if end > start:
+                out.append(Heard(t, start, end))
+        return out
+
+
+def voices(
+    placed: list[Placed], heard: list[Heard], project: Project, output: Output, spoken: Callable[[str], list[tuple[float, float]]],
+) -> list[tuple[float, float]]:
+    """When somebody speaks in an output: in its clips, and in the sound under it that is a voice. `spoken` gives
+    that for a file; for one without sound it is empty."""
+    out: list[tuple[float, float]] = []
+
+    def add(file: str, start: float, end: float, shift: float) -> None:
+        for a, b in spoken(file):
+            a, b = max(a, start), min(b, end)
+            if b - a > 0.02:
+                out.append((a + shift, b + shift))
+
+    for p in placed:
+        source, clip = project.source(p.clip.media_id), p.clip
+        if clip.volume == 0:
+            continue
+        if output.source_volume * source.volume > 0:
+            add(clip.media_id, clip.in_sec, clip.out_sec, p.start - clip.in_sec)
+        for t in source.linked_tracks:
+            if t.volume > 0:
+                add(t.id, clip.in_sec + t.offset, clip.out_sec + t.offset, p.start - clip.in_sec - t.offset)
+    for h in heard:
+        if h.track.role == "voice" and h.track.volume > 0:
+            add(h.track.id, h.track.in_sec, h.track.in_sec + h.end - h.start, h.start - h.track.in_sec)
+    return sorted(out)
 
 
 def captions(placed: list[Placed], transcript: Callable[[str], list[Segment]]) -> list[Segment]:

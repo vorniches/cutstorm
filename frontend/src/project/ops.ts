@@ -160,7 +160,13 @@ export function removeClip(o: Output, id: string): Output {
     const last = place(x.start) < i ? before : o.clips[place(x.start)];
     return last ? [{ ...x, end: { clip: last.id, at: last.out_sec } }] : [];
   });
-  return { ...o, clips: o.clips.filter((c) => c.id !== id), inserts, effects: o.effects.filter((e) => e.at.clip !== id) };
+  // Music goes on from where the clip was.
+  const tracks = o.tracks.map((t): Track => ({
+    ...t,
+    ...(isPin(t.start) && t.start.clip === id && { start: after ? { clip: after.id, at: after.in_sec } : before ? { clip: before.id, at: before.out_sec } : 0 }),
+    ...(isPin(t.end) && t.end.clip === id && { end: before ? { clip: before.id, at: before.out_sec } : after ? { clip: after.id, at: after.in_sec } : null }),
+  }));
+  return { ...o, clips: o.clips.filter((c) => c.id !== id), tracks, inserts, effects: o.effects.filter((e) => e.at.clip !== id) };
 }
 
 export function duplicateClip(o: Output, id: string): Output {
@@ -241,7 +247,7 @@ export function changeFit(p: Project, output: string, clip: Clip, fit: Fit | nul
 
 // ---------- what is pinned to the clips ----------
 
-export const isPin = (end: Insert["end"]): end is Pin => typeof end === "object";
+export const isPin = (end: Insert["end"] | null | undefined): end is Pin => !!end && typeof end === "object";
 export const samePin = (a: Pin, b: Insert["end"]): boolean => isPin(b) && a.clip === b.clip && Math.abs(a.at - b.at) < 1e-6;
 
 /** Change pinned moments. Everything that keeps its moment stays the same object. */
@@ -256,6 +262,11 @@ export function changePins(o: Output, change: (p: Pin, ends: boolean) => Pin): O
     effects: o.effects.map((e) => {
       const at = change(e.at, false);
       return at === e.at ? e : { ...e, at };
+    }),
+    tracks: o.tracks.map((t) => {
+      const start = isPin(t.start) ? change(t.start, false) : t.start;
+      const end = isPin(t.end) ? change(t.end, true) : t.end;
+      return start === t.start && end === t.end ? t : { ...t, start, end };
     }),
   };
 }
@@ -417,6 +428,31 @@ export function shiftTrack(p: Project, trackId: string, offset: number): Project
     sources: p.sources.map((s) => ({ ...s, linked_tracks: changeTrack(s.linked_tracks, trackId, { offset }) })),
     track_segments: words ? { ...p.track_segments, [trackId]: movedBy(words, now.offset - offset) } : p.track_segments,
   };
+}
+
+/** Put another file in the place of a track: a cleaned voice, or the recording it was made from. */
+function swapTrack(p: Project, from: string, to: Partial<Track> & { id: string }): Project {
+  const { [from]: words, ...rest } = p.track_segments;
+  const swap = (tracks: Track[]) => changeTrack(tracks, from, to);
+  return {
+    ...p, track_segments: words ? { ...rest, [to.id]: words } : rest,
+    sources: p.sources.map((s) => ({ ...s, linked_tracks: swap(s.linked_tracks), caption_track: s.caption_track === from ? to.id : s.caption_track })),
+    outputs: p.outputs.map((o) => ({ ...o, tracks: swap(o.tracks), captions: o.captions.track === from ? { ...o.captions, track: to.id } : o.captions })),
+  };
+}
+
+export const cleaned = (p: Project, track: string, made: string): Project => swapTrack(p, track, { id: made, raw: track });
+
+/** The cleaned voice of a video takes the place of its sound. */
+export const cleanedSource = (p: Project, mediaId: string, track: Track): Project => ({
+  ...p, sources: p.sources.map((s) => (s.media_id === mediaId ? { ...s, volume: 0, linked_tracks: [...s.linked_tracks, { ...track, volume: s.volume, raw: "source" }] } : s)),
+});
+
+/** Back to the sound as it was recorded. */
+export function recorded(p: Project, t: Track): Project {
+  if (t.raw !== "source") return swapTrack(p, t.id, { id: t.raw!, raw: null });
+  const back = removeTrack(p, t.id);
+  return { ...back, sources: back.sources.map((s, i) => (p.sources[i].linked_tracks.some((x) => x.id === t.id) ? { ...s, volume: t.volume } : s)) };
 }
 
 /** Remove a track wherever it is, with its captions. */

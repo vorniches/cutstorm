@@ -1,7 +1,8 @@
 /** The page and the server must agree where every frame and word goes. */
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { camera, captions, fitted, framed, laid, place, placeEffects, placeInserts, pose, region } from "../src/project/timeline";
+import { camera, captions, ducking, fitted, framed, laid, place, placeEffects, placeInserts, placeTracks, pose, region, voices } from "../src/project/timeline";
+import { chunks } from "../src/project/mixer";
 import { divideInto, divideLine } from "../src/project/line";
 
 const cases = JSON.parse(readFileSync("../backend/tests/cases/timeline_cases.json", "utf8"));
@@ -38,6 +39,34 @@ for (const c of cases.framed) {
     rect.forEach((v, i) => expect(v).toBeCloseTo(c.rect[i], 1));
   });
 }
+
+for (const c of cases.sound) {
+  test(`sound: ${c.name}`, () => {
+    const placed = place(c.clips.map((x: any) => ({ volume: 1, ...x })), c.fps);
+    const heard = placeTracks(placed, c.fps, c.tracks.map((t: any) => ({ volume: 1, ...t })));
+    expect(heard.map((h) => h.track.id)).toEqual(c.heard.map((h: any) => h[0]));
+    heard.forEach((h, i) => [h.start, h.end].forEach((v, k) => expect(v).toBeCloseTo(c.heard[i][k + 1], 5)));
+    const sources = c.sources.map((s: any) => ({ volume: 1, ...s, linked_tracks: (s.linked_tracks ?? []).map((t: any) => ({ volume: 1, ...t })) }));
+    const voice = voices(placed, heard, sources, c.source_volume, (id) => c.spoken[id] ?? []);
+    const corners = ducking(voice, c.depth);
+    for (const [found, wanted] of [[voice, c.voice], [corners, c.corners]]) {
+      expect(found).toHaveLength(wanted.length);
+      found.flat().forEach((v: number, i: number) => expect(v).toBeCloseTo(wanted.flat()[i], 5));
+    }
+  });
+}
+
+test("what is played of a file has no gaps, however often it is asked for", () => {
+  const lane = { key: "m", file: "f", start: 1, end: 20, from: 3, volume: 1, loop: 7 };
+  const all = [...chunks(lane, 0, 48000 * 30)];
+  expect(all[0]).toMatchObject({ at: 48000, skip: 48000 * 3 });
+  for (let i = 1; i < all.length; i++) expect(all[i].at).toBe(all[i - 1].at + all[i - 1].count);
+  expect(all[all.length - 1].at + all[all.length - 1].count).toBe(48000 * 20);
+  const ids = new Set(all.map((x) => x.id));
+  for (let t = 0; t < 21; t += 0.37) for (const x of chunks(lane, Math.round(t * 48000), Math.round(t * 48000) + 19200)) expect(ids.has(x.id)).toBe(true);
+  // A microphone that was switched on later is silent until then.
+  expect([...chunks({ ...lane, loop: undefined, from: -2 }, 0, 48000 * 4)][0]).toMatchObject({ at: 48000 * 3, skip: 0 });
+});
 
 for (const c of cases.region) {
   test(`region: ${c.name}`, () => {

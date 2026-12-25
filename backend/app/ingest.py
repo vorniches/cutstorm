@@ -31,7 +31,7 @@ from .storage import (
     video_path,
 )
 from .video_codec import clear_args
-from .transcribe import ProbeInfo, align_known_text, probe, probe_pixels, transcribe_stream
+from .transcribe import ProbeInfo, align_known_text, probe, probe_pixels, sound_input, transcribe_stream
 
 log = logging.getLogger("cutstorm")
 
@@ -68,11 +68,11 @@ def _ensure_preview(video_id: str, src: Path) -> None:
         tmp = dst.with_name(dst.name + ".part")
         size = r"scale=-2:trunc(min(1280\,ih)/2)*2"
         cmd = [
-            "ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(src),
+            "ffmpeg", "-y", "-nostats", "-loglevel", "error", *sound_input(src),
             "-vf", f"{size}:out_color_matrix=bt709:out_range=tv,format=yuva420p", *clear_args(), "-g", "30",
             "-c:a", "libopus", "-b:a", "128k", "-f", "webm", str(tmp),
         ] if clear else [
-            "ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(src),
+            "ffmpeg", "-y", "-nostats", "-loglevel", "error", *sound_input(src),
             "-vf", size,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-g", "30",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
@@ -89,6 +89,16 @@ def _ensure_preview(video_id: str, src: Path) -> None:
             _preview_building.discard(video_id)
 
     threading.Thread(target=worker, daemon=True, name=f"preview-{video_id}").start()
+
+
+_preview_asked: set[str] = set()
+
+
+def preview_missing(video_id: str, src: Path) -> None:
+    """The server may have been stopped while it made one. Looked into once, a browser asks for a file in many parts."""
+    if video_id not in _preview_asked:
+        _preview_asked.add(video_id)
+        _ensure_preview(video_id, src)
 
 
 # Background transcription tasks keyed by video_id. Each entry is

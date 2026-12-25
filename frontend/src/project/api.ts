@@ -39,6 +39,9 @@ export const transcribe = (id: string, language: string, model: string) =>
   call<{ started: boolean }>(`/api/media/${id}/transcribe`, "POST", { language, model });
 export const cancelTranscribe = (id: string) => call(`/api/transcribe/${id}/cancel`, "POST");
 export const getLoudness = (id: string) => call<{ loudness: number | null }>(`/api/media/${id}/loudness`).then((r) => r.loudness);
+export const getSound = (id: string) => call<{ voice: [number, number][]; loudness: number | null }>(`/api/sound/${id}`);
+/** Make a cleaner recording of a voice. */
+export const cleanVoice = (id: string) => call<{ extra_audio_id: string; duration: number }>(`/api/sound/${id}/clean`, "POST");
 export const speechOf = (id: string, body: {
   in_sec: number; out_sec: number; segments: Segment[]; threshold_sec: number; padding_sec: number;
 }) => call<{ keep: [number, number][] }>(`/api/media/${id}/speech`, "POST", body).then((r) => r.keep);

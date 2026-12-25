@@ -127,6 +127,10 @@ def sweep_orphans() -> dict:
         # 24h is plenty of headroom and still cleans up genuinely abandoned
         # files on the next periodic sweep.
         EXTRA_GRACE_SEC = 24 * 3600
+        for f in storage.OUTPUTS_DIR.glob("sound_*.json"):
+            sound_id = f.stem.removeprefix("sound_")
+            if sound_id not in owned_meta and storage.find_extra_audio(sound_id) is None:
+                f.unlink(missing_ok=True)
         now = time.time()
         referenced = referenced_extra_ids()
         for ext in AUDIO_EXTS:

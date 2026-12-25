@@ -11,12 +11,12 @@ import time
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
-from . import clips_export, export_jobs, light, live, projects, renderer, silence, storage, takes, timeline, ws
+from . import clips_export, export_jobs, light, live, projects, renderer, silence, sound, storage, takes, timeline, ws
 from .ingest import add_picture, transcribe_media, transcribe_tasks
 from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim, Word
 from .projects import Output, Project
@@ -173,11 +173,12 @@ def delete_project(project_id: str) -> dict:
                 entry[1]["v"] = True
             projects.delete_media(m)
     tracks = storage.referenced_extra_ids()
-    for t in [*(t.id for s in project.sources for t in s.linked_tracks), *(t.id for o in project.outputs for t in o.tracks),
+    for t in [*(i for s in project.sources for t in s.linked_tracks for i in (t.id, t.raw) if i and i != "source"), *(i for o in project.outputs for t in o.tracks for i in (t.id, t.raw) if i),
               *(e.track_id for o in project.outputs for e in o.effects)]:
         path = storage.find_extra_audio(t)
         if t not in tracks and path is not None:
             path.unlink(missing_ok=True)
+            sound.forget(t)
     return {"ok": True}
 
 
@@ -322,6 +323,56 @@ def post_match(req: Match) -> list[dict]:
     return takes.match(req.line, req.recording, req.moments, req.text, req.edges, req.into)
 
 
+# ---------- sound ----------
+
+
+def _sound_file(sound_id: str) -> Path:
+    """A media file, or a sound that was added to one."""
+    validate_video_id(sound_id)
+    path = storage.find_extra_audio(sound_id) or find_media_file(sound_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="file not found")
+    return path
+
+
+@router.get("/api/sound/{sound_id}")
+def get_sound(sound_id: str) -> dict:
+    """When somebody speaks in a file (`voice`), and its `loudness` in LUFS."""
+    path = _sound_file(sound_id)
+    return sound.about(path) if probe(path).has_audio else {"voice": [], "loudness": None}
+
+
+@router.get("/api/sound/{sound_id}/{number}")
+def get_sound_piece(sound_id: str, number: int) -> Response:
+    """Five seconds of a file, the first ones being number 0: 48 kHz, two channels, 16 bit, without a header."""
+    path = _sound_file(sound_id)
+    data = b""
+    if number >= 0 and probe(path).has_audio:
+        data = sound.decode(path, number * sound.PIECE, sound.PIECE).tobytes()
+    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.post("/api/sound/{sound_id}/clean")
+def post_clean(sound_id: str) -> dict:
+    """Make a cleaner recording of a voice: without rumble and noise, even in level, at -16 LUFS. It is as long as
+    the original and in time with it. Answers with the new sound. The original stays."""
+    path = _sound_file(sound_id)
+    info = probe(path)
+    if not info.has_audio:
+        raise HTTPException(status_code=422, detail="This file has no sound.")
+    made = hashlib.sha256(f"clean 1 {sound_id}".encode()).hexdigest()[:16]
+    if storage.find_extra_audio(made) is None:
+        part = storage.UPLOADS_DIR / f".incoming-clean-{made}-{time.time_ns()}"
+        try:
+            sound.clean(path, part)
+            part.replace(storage.UPLOADS_DIR / f"extra_{made}.flac")
+        finally:
+            part.unlink(missing_ok=True)
+    file = storage.find_extra_audio(made)
+    file.touch()  # its day of grace starts now
+    return {"extra_audio_id": made, "duration": probe(file).duration}
+
+
 class Microphone(BaseModel):
     track: str
 
@@ -399,6 +450,10 @@ def _signature(project: Project, output: Output) -> str:
     data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes": True, "line": True, "moves": {"__all__": {"check", "was"}}}},
                                       "inserts": {"__all__": {"check": True, "name": True, "start": {"was"}, "end": {"was"}}},
                                       "effects": {"__all__": {"check": True, "name": True, "at": {"was"}}}})
+    for t in data["tracks"]:
+        for end in ("start", "end"):
+            if isinstance(t[end], dict):
+                t[end].pop("was", None)
     data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
     data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -417,7 +472,7 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
     """The output as an export of one file, which has shorter ways to render it
     (a plain copy, a loop, audio only). None when it needs more than that."""
     clips = timeline.merged(output.clips)
-    if len(clips) != 1 or output.inserts or output.effects:
+    if len(clips) != 1 or output.inserts or output.effects or not output.plain_sound:
         return None
     clip, source = clips[0], project.source(clips[0].media_id)
     if clip.frame is not None or clip.moves or clip.volume != 1.0 or project.fit_of(clip) or not source.plain_sound(clip.in_sec):

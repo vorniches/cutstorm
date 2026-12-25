@@ -15,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .transcribe import sound_input
+
 log = logging.getLogger(__name__)
 
 SAMPLE_RATE = 8000
@@ -25,7 +27,7 @@ def decode_mono(source: Path) -> np.ndarray:
     cmd = [
         "ffmpeg",
         "-v", "error", "-nostdin",
-        "-i", str(source),
+        *sound_input(source),
         "-vn",
         "-af", "aresample=async=1:first_pts=0",
         "-ac", "1",

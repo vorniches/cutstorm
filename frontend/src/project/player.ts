@@ -1,10 +1,12 @@
-/** Plays an output: one <video> shows a clip while the other waits at the start of the next. */
+/** Plays an output: one <video> shows a clip while the other waits at the start of the next. The sound of
+ * everything comes from the mixer, whose clock they all follow. */
 import { create } from "zustand";
-import { mediaUrl } from "./media";
+import { mediaUrl, safari, useUploads } from "./media";
 import { boxAt } from "./box";
-import { clipAt, continues, durationOf, fitOf, pictureAt, sourceTime, targetSize, type Placed } from "./timeline";
+import { EDGE, Mixer, type Lane } from "./mixer";
+import { clipAt, continues, ducking, durationOf, faded, fitOf, pictureAt, sourceTime, targetSize, voices, type Heard, type Placed, type Shown, type Span } from "./timeline";
 import type { CanvasConfig } from "../captions/types";
-import type { Effect, Media, Source, Track } from "./types";
+import type { Effect, Media, Source } from "./types";
 
 export const usePlayer = create<{ time: number; playing: boolean; duration: number; peeking: boolean }>(() => ({ time: 0, playing: false, duration: 0, peeking: false }));
 
@@ -13,18 +15,69 @@ export type Plan = {
   media: Record<string, Media | null>;
   sources: Source[];
   canvas: CanvasConfig;
-  /** Laid under the whole output. */
-  tracks: Track[];
+  /** Sound under the output. */
+  heard: Heard[];
   sourceVolume: number;
   /** Short sounds and when they start. */
   effects: { effect: Effect; start: number }[];
+  inserts: Shown[];
+  /** When somebody speaks in a file. */
+  spoken: Record<string, Span[]>;
 };
 
-const DRIFT = 0.12;
-/** Sound effects are handed over this long before they are heard. */
-const AHEAD = 0.3;
-/** A voice this far from the lips is seen. */
-const LIPS = 0.09;
+/** A picture this far from the sound runs a little faster or slower until it is `EXACT`; one that is `LOST` jumps. */
+// Safari stumbles whenever the speed changes, so there it takes more to do it.
+const DRIFT = safari ? 0.08 : 0.025;
+const EXACT = safari ? 0.03 : 0.008;
+const LOST = 0.5;
+/** Playing does not wait longer for the first sound than this, in milliseconds. */
+const PATIENCE = 4000;
+/** Nor for the audio of the browser. */
+const WAKING = 500;
+
+/** Not on the server yet: only this page has it. */
+export const isUploading = (id: string): boolean => {
+  const u = useUploads.getState()[id];
+  return !!u && u.state !== "done";
+};
+
+/** Everything that is heard, as in `build_sound` of the server. */
+export function lanesOf(plan: Plan): Lane[] {
+  const { placed, sources, media } = plan;
+  const total = durationOf(placed);
+  const lanes: Lane[] = [];
+  placed.forEach((p, i) => {
+    const { clip, start, end } = p;
+    const source = sources.find((s) => s.media_id === clip.media_id);
+    const m = media[clip.media_id];
+    const fadeIn = i > 0 && !continues(placed[i - 1].clip, clip) ? EDGE : 0;
+    const fadeOut = i + 1 < placed.length && !continues(clip, placed[i + 1].clip) ? EDGE : 0;
+    const lane = { start, end, fadeIn, fadeOut };
+    if (m?.has_audio && !isUploading(clip.media_id)) {
+      lanes.push({ ...lane, key: `clip ${i}`, file: clip.media_id, from: clip.in_sec, volume: plan.sourceVolume * (source?.volume ?? 1) * clip.volume });
+    }
+    for (const t of source?.linked_tracks ?? []) {
+      lanes.push({ ...lane, key: `clip ${i} ${t.id}`, file: t.id, from: clip.in_sec + t.offset, volume: t.volume * clip.volume });
+    }
+  });
+  for (const { insert, from, to } of plan.inserts) {
+    if (media[insert.media_id]?.has_audio) {
+      lanes.push({ key: `insert ${insert.id}`, file: insert.media_id, start: from, end: to, from: insert.in_sec, volume: insert.volume, fadeIn: EDGE, fadeOut: EDGE });
+    }
+  }
+  for (const { effect, start } of plan.effects) {
+    lanes.push({ key: `effect ${effect.id}`, file: effect.track_id, start, end: Math.min(total, start + (effect.duration ?? total)), from: 0, volume: effect.volume });
+  }
+  const voice = plan.heard.some((h) => h.track.duck) ? voices(placed, plan.heard, sources, plan.sourceVolume, (id) => plan.spoken[id] ?? []) : [];
+  for (const { track: t, start, end } of plan.heard) {
+    const [fadeIn, fadeOut] = faded(end - start, t.fade_in ?? 0, t.fade_out ?? 0);
+    lanes.push({
+      key: `track ${t.id}`, file: t.id, start, end, from: t.in_sec ?? 0, volume: t.volume, fadeIn, fadeOut,
+      loop: t.loop && t.duration ? t.duration : undefined, corners: t.duck ? ducking(voice, t.duck) : undefined,
+    });
+  }
+  return lanes;
+}
 
 class Deck {
   readonly el = document.createElement("video");
@@ -67,8 +120,33 @@ class Deck {
   shows(url: string): boolean {
     return this.url === url;
   }
+  /** Only a file that is not on the server yet sounds from here. */
   volume(v: number, ctx: AudioContext | null): void {
     this.gain = setVolume(this.el, v, ctx, this.gain);
+  }
+  /** Stay with the clock. False when that takes a jump. */
+  follow(t: number, settling: boolean): boolean {
+    const { el } = this;
+    if (el.seeking || el.ended || el.readyState < 2 || t > el.duration - 0.06) return true;
+    const late = t - el.currentTime;
+    if (Math.abs(late) > LOST) return false;
+    if (settling) return true;
+    if (Math.abs(late) > DRIFT) {
+      const rate = 1 + Math.sign(late) * (!el.muted ? 0.04 : Math.abs(late) > 0.15 ? 0.4 : 0.15);
+      if (el.playbackRate !== rate) el.playbackRate = rate;
+    } else if (Math.abs(late) < EXACT && el.playbackRate !== 1) el.playbackRate = 1;
+    return true;
+  }
+  /** The file is over before the clip is. */
+  over(t: number): boolean {
+    return this.el.ended || t > this.el.duration - 0.06;
+  }
+  run(): void {
+    if (this.el.paused && !this.el.ended) void this.el.play().catch(() => {});
+  }
+  rest(): void {
+    this.el.pause();
+    if (this.el.playbackRate !== 1) this.el.playbackRate = 1;
   }
 }
 
@@ -84,18 +162,6 @@ function setVolume(el: HTMLMediaElement, v: number, ctx: AudioContext | null, ga
   return gain;
 }
 
-/** `delay`: how long the last jump took, in seconds. Safari needs most of one, and the picture does not wait. */
-type Sound = { el: HTMLAudioElement; gain: GainNode | null; delay: number };
-
-function newSound(url: string): Sound {
-  const s: Sound = { el: new Audio(url), gain: null, delay: 0 };
-  let since = 0;
-  s.el.preload = "auto";
-  s.el.addEventListener("seeking", () => (since = performance.now()));
-  s.el.addEventListener("seeked", () => (s.delay = Math.min(1.5, (performance.now() - since) / 1000)));
-  return s;
-}
-
 class Player {
   private decks = [new Deck(), new Deck()];
   private front = 0;
@@ -105,12 +171,16 @@ class Player {
   private now = 0;
   private raf = 0;
   private unlocked = false;
-  private ctx: AudioContext | null = null;
-  private sounds = new Map<string, Sound>();
+  private mixer = new Mixer();
   private stage: HTMLElement | null = null;
-  /** Decoded beforehand: an audio element can start a tenth of a second late, and on a hit that is heard. */
-  private buffers = new Map<string, AudioBuffer | null>();
-  private ringing = new Map<string, AudioBufferSourceNode>();
+  /** Since when playing has waited for a picture or for sound. */
+  private waiting = 0;
+  private lastTick = 0;
+  /** How long a picture takes to set off, in seconds: after a pause, where the sound waits for it, and on a cut,
+   * where the next one stands that much further on. Both are measured whenever it happens. */
+  private slow = { start: safari ? 0.1 : 0.04, cut: safari ? 0.07 : 0 };
+  private setOff: { what: "start" | "cut"; at: number } | null = null;
+  private fetching: ReturnType<typeof setTimeout> | undefined;
 
   attach(stage: HTMLElement): () => void {
     this.stage = stage;
@@ -122,11 +192,14 @@ class Player {
   }
 
   setPlan(plan: Plan | null): void {
+    const before = this.plan;
     this.plan = plan;
-    for (const d of this.decks) d.at = -1;
-    for (const { effect } of plan?.effects ?? []) void this.fetchEffect(effect.track_id);
+    const same = this.mixer.set(plan ? lanesOf(plan) : []);
     const duration = plan ? durationOf(plan.placed) : 0;
     usePlayer.setState({ duration });
+    // Only a volume or a look was changed: what plays goes on.
+    if (same && plan && before && plan.placed === before.placed && plan.media === before.media && usePlayer.getState().playing) return this.layout();
+    for (const d of this.decks) d.at = -1;
     if (!plan?.placed.length) {
       this.pause();
       usePlayer.setState({ time: 0 });
@@ -160,9 +233,18 @@ class Player {
     usePlayer.setState({ time: t, peeking: false });
     this.layout();
     this.prepare();
-    this.syncSounds(true);
-    this.ring(true);
-    if (usePlayer.getState().playing) void this.decks[this.front].el.play().catch(() => {});
+    this.wait();
+    clearTimeout(this.fetching);
+    // So that playing can begin at once.
+    if (!usePlayer.getState().playing) this.fetching = setTimeout(() => this.mixer.prepare(usePlayer.getState().time), 150);
+  }
+
+  /** Stand still until picture and sound are ready. */
+  private wait(): void {
+    this.mixer.stop();
+    this.setOff = null;
+    this.waiting = performance.now();
+    this.decks[this.front].rest();
   }
 
   /** Show a frame of a clip that may lie outside its edges, while they are dragged. */
@@ -185,9 +267,12 @@ class Player {
   private prepare(): void {
     const next = this.nextJump();
     const back = this.decks[1 - this.front];
-    back.el.pause();
-    if (next >= 0 && back.at !== next) this.stand(back, next, this.plan!.placed[next].clip.in_sec);
-    else if (next < 0) back.at = -1;
+    back.rest();
+    if (next >= 0 && back.at !== next) {
+      const { clip } = this.plan!.placed[next];
+      const ahead = this.slow.cut > 0.02 ? this.slow.cut : 0;
+      this.stand(back, next, Math.min(clip.in_sec + ahead, Math.max(clip.in_sec, clip.out_sec - 0.05)));
+    } else if (next < 0) back.at = -1;
   }
 
   private swap(): void {
@@ -206,7 +291,7 @@ class Player {
     }
     this.arrange(front, p, m);
     front.el.style.visibility = m.is_audio_only ? "hidden" : "visible";
-    front.volume(plan.sourceVolume * (this.source(this.index)?.volume ?? 1) * p.clip.volume, this.ctx);
+    front.volume(isUploading(m.id) ? plan.sourceVolume * (this.source(this.index)?.volume ?? 1) * p.clip.volume : 0, this.mixer.ctx);
   }
 
   private source(i: number): Source | undefined {
@@ -239,11 +324,8 @@ class Player {
     else if (this.decks[this.front].at !== this.index) this.seek(time);
     usePlayer.setState({ playing: true });
     this.layout();
-    this.decks[this.front].el.play().catch((err) => {
-      if (err?.name === "NotAllowedError") this.pause();
-    });
-    this.syncSounds(true);
-    this.ring(true);
+    this.wait();
+    this.lastTick = performance.now();
     cancelAnimationFrame(this.raf);
     this.raf = requestAnimationFrame(this.tick);
   }
@@ -251,157 +333,102 @@ class Player {
   pause(): void {
     cancelAnimationFrame(this.raf);
     if (usePlayer.getState().playing) usePlayer.setState({ playing: false });
-    for (const d of this.decks) d.el.pause();
-    for (const s of this.sounds.values()) s.el.pause();
-    this.ring(true);
+    for (const d of this.decks) d.rest();
+    this.mixer.stop();
   }
 
-  /** Browsers let an element play only after a tap started it, each one separately. */
+  /** Browsers let sound begin only after a tap, and an element with sound only after one of its own. */
   private unlock(): void {
-    const { plan } = this;
-    const volumes = [
-      ...plan!.tracks.map((t) => t.volume),
-      ...plan!.placed.flatMap((p, i) => {
-        const s = this.source(i);
-        return [plan!.sourceVolume * (s?.volume ?? 1), ...(s?.linked_tracks ?? []).map((t) => t.volume)].map((v) => v * p.clip.volume);
-      }),
-    ];
-    if (!this.ctx && (plan!.effects.length || volumes.some((v) => v !== 0 && v !== 1))) {
-      const Context = window.AudioContext ?? (window as any).webkitAudioContext;
-      this.ctx = new Context();
-      // Otherwise an iPhone with the ring switch off plays nothing.
-      const session = (navigator as any).audioSession;
-      if (session) session.type = "playback";
-    }
-    if (this.ctx?.state !== "running") void this.ctx?.resume();
+    this.mixer.unlock();
     if (this.unlocked) return;
-    this.unlocked = true;
-    const back = this.decks[1 - this.front].el;
-    if (back.src) back.play().then(() => usePlayer.getState().playing && this.decks[this.front].el !== back && back.pause()).catch(() => (this.unlocked = false));
-    else this.unlocked = false;
+    const decks = this.decks.filter((d) => d.el.src);
+    this.unlocked = decks.length === 2;
+    for (const d of decks) d.el.play().catch(() => {});
+  }
+
+  /** The picture and the first sounds are there, or it is no use to wait for them. */
+  private ready(time: number): boolean {
+    const waited = performance.now() - this.waiting;
+    const deck = this.decks[this.front];
+    if (this.media(this.index) && !deck.ready && !deck.el.error) return false;
+    if (!this.mixer.audible && waited < WAKING) return false;
+    return this.mixer.prepare(time) || waited > PATIENCE;
   }
 
   private tick = (): void => {
-    const { plan } = this;
+    const { plan, mixer } = this;
     if (!plan || !usePlayer.getState().playing) return;
     this.raf = requestAnimationFrame(this.tick);
-    const p = plan.placed[this.index];
-    const { el } = this.decks[this.front];
-    if (el.seeking || el.readyState < 2) return;
-    const left = p.clip.out_sec - el.currentTime;
-    if (left > 0.012 && !el.ended) {
-      usePlayer.setState({ time: Math.min(p.start + Math.max(0, el.currentTime - p.clip.in_sec), p.end) });
-      const m = p.clip.moves.length ? this.media(this.index) : null;
-      if (m) {
-        this.now = el.currentTime;
-        this.arrange(this.decks[this.front], p, m);
-      }
-      this.syncSounds();
-      this.ring();
-      return;
+    const now = performance.now();
+    // A page in the background gets no frames. It goes on from where it was.
+    if (now - this.lastTick > 1000 && mixer.running) this.wait();
+    this.lastTick = now;
+    if (!mixer.running) {
+      const { time } = usePlayer.getState();
+      if (!this.ready(time)) return this.decks[this.front].rest();
+      mixer.start(time, this.slow.start);
+      this.setOff = { what: "start", at: now };
     }
-    const next = this.index + 1;
-    if (next >= plan.placed.length) {
-      this.pause();
-      usePlayer.setState({ time: p.end });
-      return;
-    }
-    if (continues(p.clip, plan.placed[next].clip) && !el.ended) {
-      this.index = next;
-      this.now = el.currentTime;
-      this.layout();
-      return;
-    }
-    const back = this.decks[1 - this.front];
-    if (back.at === next) {
-      if (!back.ready) {
-        el.pause(); // hold the last frame until the next clip can go on
+    const time = mixer.time();
+    let p = plan.placed[this.index];
+    while (time >= p.end - 1e-6) {
+      const next = this.index + 1;
+      if (next >= plan.placed.length) {
+        this.pause();
+        usePlayer.setState({ time: p.end });
         return;
       }
-      void back.el.play().catch(() => {});
-      this.swap();
-      this.index = next;
-      this.now = plan.placed[next].clip.in_sec;
-      this.layout();
-      el.pause();
-      this.prepare();
-    } else {
-      this.index = next;
-      this.stand(this.decks[this.front], next, plan.placed[next].clip.in_sec);
-      this.layout();
-      void el.play().catch(() => {});
-      this.prepare();
+      if (!this.goTo(next)) {
+        // Hold the last frame until the next clip can go on.
+        this.wait();
+        usePlayer.setState({ time: plan.placed[next].start });
+        return;
+      }
+      p = plan.placed[next];
     }
-    usePlayer.setState({ time: plan.placed[next].start });
-    this.syncSounds(true);
+    const deck = this.decks[this.front];
+    const at = sourceTime(p, time);
+    if (this.setOff && now - this.setOff.at > 250) {
+      const { what } = this.setOff;
+      this.setOff = null;
+      if (!deck.over(at)) this.slow[what] = Math.min(0.25, Math.max(0, this.slow[what] + at - deck.el.currentTime));
+    }
+    if (deck.at >= 0 && !deck.over(at)) {
+      if (!deck.follow(at, !!this.setOff)) {
+        this.wait();
+        this.stand(deck, this.index, at);
+        usePlayer.setState({ time });
+        return;
+      }
+      deck.run();
+    }
+    this.now = at;
+    usePlayer.setState({ time });
+    const m = p.clip.moves.length ? this.media(this.index) : null;
+    if (m) this.arrange(deck, p, m);
+    mixer.feed();
   };
 
-  private async fetchEffect(id: string): Promise<void> {
-    if (this.buffers.has(id)) return;
-    this.buffers.set(id, null);
-    try {
-      const data = await fetch(`/api/extra-audio/${id}`).then((r) => r.arrayBuffer());
-      // One that never plays can decode before anybody has touched the page.
-      this.buffers.set(id, await new OfflineAudioContext(2, 1, 48000).decodeAudioData(data));
-    } catch {
-      this.buffers.delete(id);
+  /** Show the next clip. False when its picture is not there yet. */
+  private goTo(next: number): boolean {
+    const { placed } = this.plan!;
+    const [front, back] = [this.decks[this.front], this.decks[1 - this.front]];
+    const from = placed[this.index].clip;
+    const { clip } = placed[next];
+    this.index = next;
+    this.now = clip.in_sec;
+    if (continues(from, clip) && !front.el.ended) {
+      this.layout();
+      return true;
     }
-  }
-
-  /** Start the effects that are due soon. After a jump the old ones stop, and those under way go on from their middle. */
-  private ring(jump = false): void {
-    const { ctx, plan } = this;
-    const { time, playing } = usePlayer.getState();
-    if (jump) {
-      for (const node of this.ringing.values()) node.stop();
-      this.ringing.clear();
-    }
-    if (!playing || !ctx || !plan) return;
-    for (const { effect, start } of plan.effects) {
-      const wait = start - time;
-      if (wait > AHEAD || this.ringing.has(effect.id) || effect.volume === 0) continue;
-      const buffer = this.buffers.get(effect.track_id);
-      if (!buffer || -wait >= buffer.duration) continue;
-      const node = ctx.createBufferSource();
-      const gain = ctx.createGain();
-      node.buffer = buffer;
-      gain.gain.value = effect.volume;
-      node.connect(gain).connect(ctx.destination);
-      node.start(ctx.currentTime + Math.max(0, wait), Math.max(0, -wait));
-      this.ringing.set(effect.id, node);
-    }
-  }
-
-  private syncSounds(jump = false): void {
-    const { plan } = this;
-    const { time, playing } = usePlayer.getState();
-    if (!plan) return;
-    const p = plan.placed[this.index];
-    const linked = this.source(this.index)?.linked_tracks ?? [];
-    const wanted = new Map<string, [Track, number, number]>();
-    for (const t of linked) wanted.set(t.id, [t, sourceTime(p, time) + t.offset, t.volume * p.clip.volume]);
-    for (const t of plan.tracks) wanted.set(t.id, [t, time, t.volume]);
-    for (const [id, s] of this.sounds) if (!wanted.has(id)) s.el.pause();
-    for (const [id, [track, at, volume]] of wanted) {
-      let s = this.sounds.get(id);
-      if (!s) {
-        s = newSound(`/api/extra-audio/${id}`);
-        this.sounds.set(id, s);
-      }
-      s.gain = setVolume(s.el, volume, this.ctx, s.gain);
-      const over = at < 0 || (track.duration != null && at >= track.duration);
-      const drift = linked.includes(track) ? LIPS : DRIFT;
-      let late = at - s.el.currentTime;
-      // A sound that is a little ahead waits for the picture. Any other distance takes a jump, and
-      // while playing the jump aims at where the picture will be by then.
-      if ((jump ? Math.abs(late) > 0.03 : late > drift || late < -2) && !s.el.seeking && !over) {
-        s.el.currentTime = playing ? at + s.delay : at;
-        late = at - s.el.currentTime;
-      }
-      const early = -late > (s.el.paused ? 0.01 : drift);
-      if (!playing || over || early) s.el.pause();
-      else if (s.el.paused) void s.el.play().catch(() => {});
-    }
+    if (back.at === next) {
+      this.swap();
+      front.rest();
+      this.setOff = { what: "cut", at: performance.now() };
+    } else this.stand(front, next, clip.in_sec);
+    this.layout();
+    this.prepare();
+    return !this.media(next) || this.decks[this.front].ready;
   }
 }
 

@@ -149,9 +149,10 @@ test("a video over the clips keeps time, and a sound effect is heard on its mome
   await page.evaluate(() => {
     const began = AudioBufferSourceNode.prototype.start;
     (window as any).began = [];
-    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0) {
-      (window as any).began.push([(window as any).cutstormPlayer.usePlayer.getState().time + when - this.context.currentTime, offset]);
-      return began.call(this, when, offset);
+    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, long = 0) {
+      const { player } = (window as any).cutstormPlayer;
+      (window as any).began.push([when - player.mixer.zero / 48000, offset, long]);
+      return began.call(this, when, offset, long);
     };
   });
   await page.getByTestId("play").click();
@@ -161,9 +162,10 @@ test("a video over the clips keeps time, and a sound effect is heard on its mome
     return [(window as any).cutstormPlayer.usePlayer.getState().time, v.currentTime, (window as any).began];
   });
   expect(Math.abs(time - 1 - at)).toBeLessThan(0.2);
-  expect(began).toHaveLength(1);
-  expect(began[0][0]).toBeCloseTo(0.7, 1);
-  expect(began[0][1]).toBe(0);
+  // The sound of the clips comes in long pieces, the effect is a short one.
+  const effect = began.filter((x: number[]) => x[2] < 1.5 && x[1] === 0);
+  expect(effect).toHaveLength(1);
+  expect(effect[0][0]).toBeCloseTo(0.7, 1);
   await page.getByTestId("play").click();
   const now = () => page.evaluate(() => document.querySelector<HTMLVideoElement>('[data-testid="insert-shown"] video')!.paused);
   await expect.poll(now).toBe(true);

@@ -20,6 +20,7 @@ from typing import Callable, Optional
 
 from .export_jobs import ExportJob
 from .ffmpeg_graph import audio_mix, loop_filters
+from .transcribe import sound_input
 from .video_codec import h264_args
 
 log = logging.getLogger(__name__)
@@ -121,12 +122,12 @@ def run_filter_only(
         cmd += ["-ss", f"{trim_in:.3f}"]
     if trim_duration is not None and trim_duration > 0.0:
         cmd += ["-t", f"{trim_duration:.3f}"]
-    cmd += ["-i", str(source)]
+    cmd += sound_input(source)
     for path, _vol in extras:
         # In loop mode the FIRST extra drives total length, do not cap any
         # extra. In non-loop mode each extra is padded by `apad`, so capping
         # would needlessly truncate them — skip the -t too.
-        cmd += ["-i", str(path)]
+        cmd += sound_input(path)
     if has_watermark:
         cmd += ["-loop", "1", "-i", str(watermark_path)]
     cmd += [

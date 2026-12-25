@@ -2,15 +2,16 @@ import { useEffect, useState } from "react";
 import { CaptionText } from "../captions/CaptionBox";
 import type { AspectPreset, CanvasConfig, Style } from "../captions/types";
 import { CATEGORY_LABEL, fontsByCategory, useFontStore } from "../fonts";
-import { findOffset, getLoudness, transcribeTrack, uploadTrack } from "../project/api";
+import { cleanVoice, findOffset, getLoudness, transcribeTrack, uploadTrack } from "../project/api";
 import { speechSettings, useUploads } from "../project/media";
-import { applyLook, changeClip, changeFrame, changeTrack, defaultStyle, evenOut, inVideoTime, linkMicrophone, removeTrack, shiftTrack } from "../project/ops";
+import { applyLook, cleaned, cleanedSource, changeClip, changeFrame, changeTrack, defaultStyle, evenOut, inVideoTime, isPin, linkMicrophone, recorded, removeTrack, shiftTrack } from "../project/ops";
 import { currentOutput, edit, editOutput, gesture, notify, report, set, useEditor } from "../project/store";
-import { frameOf, targetSize } from "../project/timeline";
+import { frameOf, outputFps, pinAt, placeTracks, targetSize } from "../project/timeline";
 import { keepSettings, useSettings } from "../project/settings";
 import type { Clip, Frame, Look, Media, Move, Output, Track } from "../project/types";
 import { chosenClip, chosenFrame, pausesOf, removePauses, seekArrival } from "./actions";
 import { Moves } from "./Moves";
+import { usePlaced } from "./Stage";
 import { usePlayer } from "../project/player";
 import { Choice, clock, Colour, FileButton, Icon, More, Slider, Toggle } from "./ui";
 
@@ -291,6 +292,16 @@ export function SoundPanel() {
     }
     setBusy(null);
   };
+  const clean = async (id: string, name: string | null, source: boolean) => {
+    setBusy("Cleaning the voice");
+    try {
+      const { extra_audio_id, duration } = await cleanVoice(id);
+      edit((p) => (source ? cleanedSource(p, id, { id: extra_audio_id, name: `${name ?? "Video"}, cleaned`, duration, volume: 1, offset: 0 }) : cleaned(p, id, extra_audio_id)));
+    } catch (err) {
+      report(err);
+    }
+    setBusy(null);
+  };
   const even = async (on: boolean) => {
     if (!on) return editOutput((o) => ({ ...o, even_volume: false, clips: o.clips.map((c) => ({ ...c, volume: 1 })) }));
     setBusy("Measuring the volume");
@@ -321,6 +332,11 @@ export function SoundPanel() {
                 }} />
             </label>
           )}
+          {!linked.includes(t) && <TrackPlace t={t} change={(patch) => setTrack(t.id, patch)} />}
+          {(linked.includes(t) || t.role === "voice" || t.raw) && (
+            <Toggle label="Clean the voice" hint="Less noise and rumble, even in level" id="track-clean" value={!!t.raw} disabled={!!busy}
+              onChange={(on) => (on ? void clean(t.id, t.name, false) : edit((p) => recorded(p, t)))} />
+          )}
           <div className="row">
             <button type="button" onClick={() => void words(t)} disabled={!!busy} data-testid="track-words">{project.track_segments[t.id]?.length ? "Recognise again" : "Captions from it"}</button>
             <button type="button" onClick={() => edit((p) => removeTrack(p, t.id))} data-testid="track-remove"><Icon name="trash" size={16} />Remove</button>
@@ -331,6 +347,10 @@ export function SoundPanel() {
         <Toggle label="Sound of the camera" id="camera-sound" value={source.volume > 0}
           onChange={(on) => edit((p) => ({ ...p, sources: p.sources.map((s) => (s.media_id === source.media_id ? { ...s, volume: on ? 1 : 0 } : s)) }))} />
       )}
+      {source && !source.linked_tracks.length && media[source.media_id]?.has_audio && !(source.media_id in uploads) && (
+        <Toggle label="Clean the voice" hint={`Less noise and rumble in ${media[source.media_id]!.name ?? "the video"}, even in level`} id="source-clean" value={false} disabled={!!busy}
+          onChange={() => void clean(source.media_id, media[source.media_id]!.name, true)} />
+      )}
       {source && !source.linked_tracks.length && media[source.media_id] && !media[source.media_id]!.is_audio_only && !(source.media_id in uploads) && (
         <FileButton id="add-microphone" className="wide" accept="audio/*,.webm" multiple={false} onFiles={(f) => void microphone(f, source.media_id)}><Icon name="plus" size={16} />Add sound from a separate microphone</FileButton>
       )}
@@ -339,8 +359,46 @@ export function SoundPanel() {
         <Toggle label="Repeat the clip" hint={`Until ${output.tracks[0].name ?? "the track"} ends, at ${clock(output.tracks[0].duration ?? 0)}`} id="loop-toggle"
           value={output.loop} onChange={(loop) => editOutput((o) => ({ ...o, loop }))} />
       )}
+      <Toggle label="Loudness for YouTube" hint="The export is brought to -14 LUFS. The preview keeps its own level." id="loudness" value={output.loudness != null}
+        onChange={(on) => editOutput((o) => ({ ...o, loudness: on ? -14 : null }))} />
       {busy && <p className="hint" role="status">{busy}…</p>}
     </OneStep>
+  );
+}
+
+const DUCK = 12;
+
+/** When a sound under the clips is heard, and how it goes with the voice. */
+function TrackPlace({ t, change }: { t: Track; change: (patch: Partial<Track>) => void }) {
+  const placed = usePlaced();
+  const output = useEditor(currentOutput)!;
+  const media = useEditor((s) => s.media);
+  const [heard] = placeTracks(placed, outputFps(output.clips, media as Record<string, Media>), [t]);
+  const here = (ends: boolean) => pinAt(placed, usePlayer.getState().time, ends);
+  const sec = (v: number) => `${v.toFixed(1)} s`;
+  const music = t.role === "music";
+  return (
+    <>
+      <Choice id="track-role" value={t.role ?? null} options={[["music", "Music"], ["voice", "Voice"]] as const}
+        onChange={(role) => change(role === "music" ? { role, duck: t.duck || DUCK } : { role, duck: 0 })} />
+      {music && (
+        <Slider label="Quieter under the voice by" id="track-duck" value={t.duck ?? 0} min={0} max={30} step={1} show={`${t.duck ?? 0} dB`} onChange={(duck) => change({ duck })} />
+      )}
+      <div className="row">
+        <button type="button" disabled={!placed.length} onClick={() => change({ start: here(false) })} data-testid="track-from-here">Start here</button>
+        <button type="button" disabled={!placed.length} onClick={() => change({ end: here(true) })} data-testid="track-to-here">End here</button>
+      </div>
+      <p className="hint" data-testid="track-heard">
+        {heard ? `Heard from ${clock(heard.start)} to ${clock(heard.end)}` : "Not heard: it ends before it starts"}
+        {(isPin(t.start) || !!t.start || t.end != null) && <button type="button" onClick={() => change({ start: 0, end: null })} data-testid="track-all">Under everything</button>}
+      </p>
+      <More title="Fades and repeat">
+        <Slider label="Fades in" id="track-fade-in" value={t.fade_in ?? 0} min={0} max={10} step={0.1} show={sec(t.fade_in ?? 0)} onChange={(fade_in) => change({ fade_in })} />
+        <Slider label="Fades out" id="track-fade-out" value={t.fade_out ?? 0} min={0} max={10} step={0.1} show={sec(t.fade_out ?? 0)} onChange={(fade_out) => change({ fade_out })} />
+        {!!t.duration && <Slider label="Skip at its beginning" id="track-skip" value={t.in_sec ?? 0} min={0} max={Math.max(0, Math.floor(t.duration - 1))} step={0.5} show={sec(t.in_sec ?? 0)} onChange={(in_sec) => change({ in_sec })} />}
+        <Toggle label="Begin again when it is over" id="track-loop" value={!!t.loop} onChange={(loop) => change({ loop })} />
+      </More>
+    </>
   );
 }
 

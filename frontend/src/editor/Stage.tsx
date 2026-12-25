@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { boxStyle, CaptionText, segmentAt } from "../captions/CaptionBox";
 import type { CustomCrop, Position, Size } from "../captions/types";
 import { player, usePlayer } from "../project/player";
+import { useSpoken } from "../project/spoken";
 import { useUploads } from "../project/media";
 import { currentOutput, editOutput, set, useEditor } from "../project/store";
 import { changeFrame } from "../project/ops";
@@ -44,7 +45,7 @@ export function Stage() {
   const uploads = useUploads();
   const placed = usePlaced();
   const cutting = view === "cut";
-  const { inserts, effects } = useLayer(cutting ? null : output, placed);
+  const { inserts, effects, heard } = useLayer(cutting ? null : output, placed);
   const cropping = !cutting && panel === "frame" && output?.canvas.mode === "custom";
   const canvas = cutting || cropping || !output ? { ...SOURCE_CANVAS, bg_color: placed[0] && media[placed[0].clip.media_id]?.is_audio_only ? "#00B140" : output?.canvas.bg_color ?? "#000000" } : output.canvas;
 
@@ -60,13 +61,16 @@ export function Stage() {
   useEffect(() => player.attach(picture.current!), []);
 
   const sources = project.sources;
-  const tracks = cutting ? [] : output?.tracks;
   const volume = cutting ? 1 : output?.source_volume;
   const canvasKey = JSON.stringify(canvas);
+  const spoken = useSpoken(heard.some((h) => h.track.duck) ? [
+    ...placed.filter((p) => media[p.clip.media_id]?.has_audio).map((p) => p.clip.media_id),
+    ...sources.flatMap((s) => s.linked_tracks.map((t) => t.id)), ...heard.filter((h) => h.track.role === "voice").map((h) => h.track.id),
+  ] : []);
   useEffect(() => {
-    player.setPlan({ placed, media, sources, canvas, tracks: tracks ?? [], sourceVolume: volume ?? 1, effects });
+    player.setPlan({ placed, media, sources, canvas, heard, sourceVolume: volume ?? 1, effects, inserts, spoken });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placed, media, sources, canvasKey, tracks, volume, effects]);
+  }, [placed, media, sources, canvasKey, heard, volume, effects, inserts, spoken]);
 
   const first = placed[0] ? media[placed[0].clip.media_id] ?? undefined : undefined;
   const [tw, th] = targetSize(canvas, first);

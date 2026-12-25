@@ -311,6 +311,24 @@ An insert can also come and go in motion. In the panel, choose how it arrives an
 - `start` is when the insert has arrived, and `end` is when it begins to leave. The motions lie outside of the two, so a sound on `start` falls on the landing.
 - `push` 0.05 makes it grow by 5 % from its first frame to its last.
 
+### Music, voice and loudness
+
+"Add music or voice" in the Sound panel puts a sound under the whole video. Set to Music, it steps back while somebody speaks. "Start here" and "End here" pin its ends to the clips at the playhead, so it stays with them when others are cut. It can fade, skip its beginning, and begin again when it is over. "Clean the voice" makes a new recording with less noise and rumble, even in level, in time with the old one. The old one is kept, and the switch brings it back. "Loudness for YouTube" brings the export to -14 LUFS with peaks below -1 dBTP; the editor keeps playing at its own level.
+
+Apart from that, the editor plays the same samples with the same gains as the export. A test compares the two.
+
+Through the API, all of it is in `tracks` and `loudness` of an output:
+
+```json
+{"loudness": -14,
+ "tracks": [{"id": "<extra_audio_id>", "duration": 180.5, "volume": 0.5, "role": "music", "duck": 12,
+             "start": {"clip": "c2", "at": 1.0}, "end": 95.5, "in_sec": 0, "loop": true, "fade_in": 1.5, "fade_out": 2.5}]}
+```
+
+`start` and `end` are a moment of a clip or seconds of the output. Without them the sound begins with the video and goes on until one of the two is over. `duck` says by how many dB it steps back. Clips always count as a voice when they are heard; a sound under the output does with `"role": "voice"`. A track with nothing but a `volume` is mixed in as before.
+
+`GET /api/sound/<id>` tells for a media file or an added sound when somebody speaks (`voice`) and its `loudness`. `POST /api/sound/<id>/clean` cleans a voice and answers with a new `extra_audio_id`. Put that into the track as its `id`, and the old one as `raw`. For the sound of the video itself, add it to `linked_tracks` with `"raw": "source"` and set the `volume` of the source to 0.
+
 ### Moves of the frame
 
 The frame of a clip can move: a punch in on a word, a slow push, a jump back. In Edit, open Frame, put the playhead on a word and choose Punch in, Slow push or New move. Zoom and place then set where the move arrives. Moves have a row of their own on the strip, and a sound on the start or the end of one goes along when it is dragged. Like inserts, they go to the same words when the clip gets another take.
