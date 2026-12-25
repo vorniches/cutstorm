@@ -38,7 +38,7 @@ ENV MODELS_DIR=/data/models \
     FONTS_DIR=/usr/share/fonts/cutstorm \
     FONTS_MANIFEST=/opt/cutstorm/fonts-src/manifest.json \
     PYTHONUNBUFFERED=1
-EXPOSE 8000
+EXPOSE 8000 8001
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 # === test stage ===
@@ -51,6 +51,8 @@ RUN cd /fe && (if [ -f package-lock.json ]; then npm ci; else npm install; fi) \
     && npx playwright install --with-deps chromium
 COPY frontend /fe/
 COPY backend/tests ./tests
+# The browser tests share their cases with the backend.
+COPY backend/tests/cases /backend/tests/cases
 COPY scripts /scripts
 RUN chmod +x /scripts/*.sh
 WORKDIR /app

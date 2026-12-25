@@ -116,6 +116,8 @@ class Style(BaseModel):
     bg_opacity: float = 0.0
     bg_padding: int = 8
     bg_radius: int = 0
+    # The background is as wide as the words, not as the whole box.
+    bg_fit: bool = False
     alignment: Literal["left", "center", "right"] = "center"
     fade_in_ms: int = 0
     fade_out_ms: int = 0

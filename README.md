@@ -5,20 +5,19 @@
   </picture>
 </p>
 
-Self-hosted video editor for quickly turning a raw video into a finished clip with subtitles. Runs as a single Docker container.
+Self-hosted video editor for shorts: cut one long video into many, join many small ones into one, add captions. Edit on the computer or on your phone, while the computer does the work. Runs as a single Docker container.
 
-<!-- HERO DEMO: short GIF showing URL paste -> edit -> export -->
 <p align="center">
-  <img src="docs/hero-demo.gif" alt="Cut/Storm demo">
+  <img src="docs/editor.jpg" alt="Cut/Storm on a computer and on a phone">
 </p>
 
 <p align="center">
-  <a href="https://youtu.be/Qyn7CWC3Nvo">▶ Watch demo</a>
+  <a href="https://youtu.be/Qyn7CWC3Nvo">▶ Watch a demo of an earlier version</a>
 </p>
 
 ## About
 
-Cut/Storm is a browser-based video editor focused on short-video workflows. You can drop a video file or paste a URL, trim the clip, change the aspect ratio or crop it, mix in an additional audio track, auto-remove silences, and export a finished MP4. Built into the same pipeline is Whisper-based automatic subtitling with a visual editor for the transcript and caption styles; when you export, ffmpeg burns the subtitles into the video.
+Cut/Storm is a browser-based video editor focused on short-video workflows. You can drop video files or paste a URL, cut them into clips, put the clips in order, change the aspect ratio or crop them, mix in additional audio tracks, remove pauses, and export finished MP4s. Built into the same pipeline is Whisper-based automatic subtitling with a visual editor for the transcript and caption styles; when you export, ffmpeg burns the subtitles into the video.
 
 Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg encoding — runs inside one Docker container on the host machine. No external APIs are called, no account is required, source material never leaves the machine. All project files live under `./data/` and persist across container rebuilds.
 
@@ -29,6 +28,8 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Paste a URL (YouTube, X/Twitter, Vimeo, TikTok and anything else yt-dlp supports)
     - [x] Re-upload same file, skip re-processing (content-hash cache)
     - [x] Re-import same URL, skip re-download
+    - [x] Several files at once; editing starts while they upload
+    - [x] An upload goes on after a lost connection or a closed page
     - [x] HEVC videos (iPhone recordings) play and seek smoothly through an automatic H.264 preview
     - [ ] Batch URL import
     - [ ] Cookies for age-gated / private content
@@ -50,27 +51,38 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
 - [x] **Style the captions**
     - [x] Font family, size, bold, italic
     - [x] Text colour, outline, shadow, background box
-    - [x] Per-segment fade in / out
+    - [x] Ready looks to start from
     - [x] Display modes: whole phrase, word-by-word, karaoke highlight
     - [x] Drag to reposition, resize by corners
     - [x] Preview is pixel-identical to the export (Chromium render)
-- [x] **Edit the video**
-    - [x] Aspect presets (source, 9:16, 16:9, 1:1, 4:5)
-    - [x] Custom crop with anchor points
-    - [x] Trim in / out with timeline handles
-    - [x] Auto-remove silences (threshold + padding)
+- [x] **Cut** one long video into many shorts
+    - [x] Mark the parts while the video plays
+    - [x] Or pick the sentences you want in the transcript
+    - [x] One format and caption style for all of them
+- [x] **Join** many small videos into one
+    - [x] Drag tiles into order; formats, frame rates and sizes may differ
+    - [x] Even out their volume
+- [x] **Edit** the clips
+    - [x] Timeline with frames and sound: split, trim, move, copy, delete
+    - [x] Aspect presets (source, 9:16, 16:9, 1:1, 4:5), with every clip moved, zoomed or shown whole in the frame
+    - [x] Custom crop
+    - [x] Remove pauses (threshold + padding)
     - [x] Mix any number of extra audio tracks (voiceover, music, effects), each with its own volume and its own subtitles
-    - [x] Loop the trimmed clip for the length of an audio track (Coub-style)
+    - [x] Loop a clip for the length of an audio track (Coub-style)
+- [x] **Use your phone**
+    - [x] Scan a code, and the whole editor is on the phone; the computer stores, transcribes and renders
+    - [x] Start on one device, go on on the other
 - [x] **Export**
     - [x] MP4 with burned-in subtitles via ffmpeg
     - [x] GIF export with Low / Medium / High quality presets
     - [x] Live progress over WebSocket
     - [x] Hardware H.264 encoding on Apple silicon (native run)
+    - [x] Several videos in one go, saved one by one or as a ZIP
     - [x] Exports queue up and render one at a time; a running or waiting one can be cancelled
     - [ ] SRT / VTT sidecar download
     - [ ] WebM / ProRes targets
 - [x] **Runs anywhere**
-    - [x] Single Docker container, one port
+    - [x] Single Docker container, one port, and a second one for phones
     - [x] Linux, macOS, Windows — anywhere Docker runs
     - [x] No account, no cloud, no telemetry
     - [x] Data volume-mounted, survives container rebuilds
@@ -79,7 +91,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Create a ready-to-edit project in one API call: video, audio tracks, preset, subtitles
     - [x] Presets for style, placement and canvas (`shorts`: 9:16 karaoke)
 
-Not in scope: AI clip picking, multi-user collaboration, AI avatars or dubbing, multi-track timeline editing. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
+Not in scope: AI clip picking, several people in one project at once, AI avatars or dubbing, several layers of video. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
 
 ## Install
 
@@ -109,6 +121,25 @@ scripts/run-native.sh
 ```
 
 The script keeps the same layout as the container: data in `./data/`, the curated fonts fetched once into `./data/fonts/`, the frontend built into `frontend/dist/` on the first run. It listens on <http://localhost:8000> (`PORT` changes it).
+
+## On your phone
+
+1. Press **Phone** in the top bar.
+2. Point the phone's camera at the code. Both have to be on the same Wi-Fi.
+
+The phone stays paired until you remove it in the same panel, so the page can go on the home screen. Videos upload from its gallery to the computer, and finished ones come back with **Save**. On an iPhone they land in Files; open one there and choose *Save Video* to put it into Photos.
+
+Phones use a port of their own, 8001. It opens when **Phone** is pressed for the first time and serves nothing but paired phones. The editor on port 8000 stays closed to the network.
+
+In Docker the app cannot find out the address of your computer, so tell it:
+
+```bash
+PHONE_HOST=192.168.1.20 docker compose up
+```
+
+**The connection is plain HTTP.** Somebody who can listen to the traffic of the same Wi-Fi could read it, the key of the phone included. Use it at home, not on a public network.
+
+If the page does not open on the phone: allow incoming connections for Python (or Docker) in the computer's firewall, try the other address the panel offers, and stay away from guest networks, which often keep devices apart. The computer has to stay awake; on a Mac Cut/Storm sees to that while the lid is open.
 
 ## Projects API
 
@@ -166,23 +197,29 @@ Environment variables (see `docker-compose.yml`):
 | `EXPORT_KEEP_DAYS`    | `7`          | Days before an exported file is deleted; `0` keeps them. Projects stay. |
 | `ALLOWED_HOSTS`       | empty        | Extra host names the app is opened under, comma-separated.      |
 | `BIND`                | `127.0.0.1`  | Address Docker publishes the port on.                           |
+| `PHONE_HOST`          | empty        | Address of this computer for phones. Needed in Docker only.     |
+| `PHONE_PORT`          | `8001`       | Port for phones.                                                |
 
 Data layout:
 
 ```
 ./data/
-├── uploads/    # source videos, H.264 previews of HEVC sources, per-video meta.json
+├── uploads/    # source videos, light copies for previews and phones, per-video meta.json
 ├── outputs/    # rendered MP4s and GIFs, timeline thumbnails
-└── models/     # cached Whisper + wav2vec2 weights
+├── projects/   # one JSON file per project: its clips, formats, captions
+├── models/     # cached Whisper + wav2vec2 weights
+└── phones.json # paired phones
 ```
 
-All three are volume-mounted and persist across container rebuilds.
+All of it is volume-mounted and persists across container rebuilds.
 
 ## Architecture
 
 One container, two parts:
 - FastAPI backend in `backend/app/` — upload, yt-dlp, Whisper, ffmpeg, WebSocket progress
-- React + Vite frontend in `frontend/src/` — Zustand state, live preview, drag/resize UI
+- React + Vite frontend in `frontend/src/` — `project/` holds the editing itself (operations, time, player, saving), `editor/` the screens, the same ones for a phone and a wide window
+
+A project is a list of outputs, and an output is a list of clips: parts of source videos. Captions belong to the source, so a clip carries its words wherever it goes. `backend/app/timeline.py` and `frontend/src/project/timeline.ts` turn clips into frames by the same rules, tested against the same cases.
 
 Subtitle rendering goes through headless Chromium: Playwright takes one picture of every distinct state of the overlay (a phrase, or an active word in it), ffmpeg composites them onto the source video frame by frame. The preview and the export use the same renderer, so what you see in the browser is what you get in the MP4.
 
@@ -194,7 +231,7 @@ Progress flows over `/ws/progress/{job_id}`. Long operations (download, transcri
 They're cloud SaaS — faster to set up and more polished, but your footage goes to their servers and you pay a monthly subscription for any real use. Cut/Storm runs locally, has no account, and costs nothing beyond electricity.
 
 **How is this different from Kdenlive / DaVinci Resolve?**
-Those are full NLEs with timelines, layers, keyframes, and colour grading. Cut/Storm has one video, one caption track, and one export. If you need multi-track editing, use an NLE.
+Those are full NLEs with timelines, layers, keyframes, and colour grading. Cut/Storm has one row of clips, captions and sound under it. If you need layers, use an NLE.
 
 **Does Whisper really run on my machine?**
 Yes. Models download from Hugging Face on first use and live in `./data/models/`. After that you can run without internet access.
@@ -209,7 +246,7 @@ It pulls the base image, installs ffmpeg, downloads Playwright's Chromium (~200 
 Yes. Set `WHISPER_DEVICE=cuda` in `docker-compose.yml` and run `docker compose --gpus all up`. You need [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/) on the host.
 
 **Can I expose this on my LAN / internet?**
-You can, but there's no auth built in, so by default Docker publishes it on this machine only. `BIND=0.0.0.0 docker compose up` opens it to the network. Put a reverse proxy (Caddy, Traefik) with basic auth in front, and list the host name you open it under in `ALLOWED_HOSTS` (plain IP addresses need no listing): requests under unknown names, or sent by pages of other sites, are refused. Also add a rate limit on `/api/fetch-url` so randos can't use your machine as a free downloader.
+For your own phone use [the Phone button](#on-your-phone). The editor itself has no auth, so by default Docker publishes it on this machine only. `BIND=0.0.0.0 docker compose up` opens it to the network. Put a reverse proxy (Caddy, Traefik) with basic auth in front, and list the host name you open it under in `ALLOWED_HOSTS` (plain IP addresses need no listing): requests under unknown names, or sent by pages of other sites, are refused. Also add a rate limit on `/api/fetch-url` so randos can't use your machine as a free downloader.
 
 ## Contributing
 
@@ -222,9 +259,9 @@ docker exec -w /app cutstorm-app-1 pytest tests/ -v
 cd backend && ../.venv/bin/python -m pytest tests/
 ```
 
-Frontend E2E (requires the app running on localhost:8000):
+Browser tests, on a server and data of their own:
 ```bash
-cd frontend && npx playwright test
+cd frontend && npm run build && PYTHON=../.venv/bin/python npx playwright test
 ```
 
 ## License

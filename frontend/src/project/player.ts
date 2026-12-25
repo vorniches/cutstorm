@@ -1,0 +1,321 @@
+/** Plays an output: one <video> shows a clip while the other waits at the start of the next. */
+import { create } from "zustand";
+import { mediaUrl } from "./media";
+import { clipAt, continues, durationOf, pictureOf, sourceTime, targetSize, type Placed } from "./timeline";
+import type { CanvasConfig } from "../captions/types";
+import type { Media, Source, Track } from "./types";
+
+export const usePlayer = create<{ time: number; playing: boolean; duration: number }>(() => ({ time: 0, playing: false, duration: 0 }));
+
+export type Plan = {
+  placed: Placed[];
+  media: Record<string, Media | null>;
+  sources: Source[];
+  canvas: CanvasConfig;
+  /** Laid under the whole output. */
+  tracks: Track[];
+  sourceVolume: number;
+};
+
+const DRIFT = 0.12;
+
+class Deck {
+  readonly el = document.createElement("video");
+  /** Index of the clip this deck stands at. */
+  at = -1;
+  private url = "";
+  private wanted: number | null = null;
+  private gain: GainNode | null = null;
+
+  constructor() {
+    const { el } = this;
+    el.playsInline = true;
+    el.preload = "auto";
+    el.disablePictureInPicture = true;
+    el.setAttribute("data-testid", "player-video");
+    el.addEventListener("seeked", () => this.catchUp());
+    el.addEventListener("loadedmetadata", () => this.catchUp());
+  }
+
+  private catchUp(): void {
+    const t = this.wanted;
+    this.wanted = null;
+    if (t !== null && Math.abs(this.el.currentTime - t) > 0.001) this.el.currentTime = t;
+  }
+
+  open(url: string, t: number): void {
+    if (this.url !== url) {
+      this.url = url;
+      this.wanted = null;
+      this.el.src = url;
+    }
+    // One seek at a time: a finger on the timeline asks for more than a phone can do.
+    if (this.el.readyState === 0 || this.el.seeking) this.wanted = t;
+    else if (Math.abs(this.el.currentTime - t) > 0.001) this.el.currentTime = t;
+  }
+
+  get ready(): boolean {
+    return this.wanted === null && !this.el.seeking && this.el.readyState >= 2;
+  }
+  shows(url: string): boolean {
+    return this.url === url;
+  }
+  volume(v: number, ctx: AudioContext | null): void {
+    this.gain = setVolume(this.el, v, ctx, this.gain);
+  }
+}
+
+/** iPhones ignore `volume`, and nothing plays louder than the file without WebAudio. */
+function setVolume(el: HTMLMediaElement, v: number, ctx: AudioContext | null, gain: GainNode | null): GainNode | null {
+  el.muted = v === 0;
+  if (!gain && ctx && v !== 0 && v !== 1) {
+    gain = ctx.createGain();
+    ctx.createMediaElementSource(el).connect(gain).connect(ctx.destination);
+  }
+  if (gain) gain.gain.value = v;
+  else el.volume = Math.min(1, v);
+  return gain;
+}
+
+class Player {
+  private decks = [new Deck(), new Deck()];
+  private front = 0;
+  private plan: Plan | null = null;
+  private index = 0;
+  private raf = 0;
+  private unlocked = false;
+  private ctx: AudioContext | null = null;
+  private sounds = new Map<string, { el: HTMLAudioElement; gain: GainNode | null }>();
+  private stage: HTMLElement | null = null;
+
+  attach(stage: HTMLElement): () => void {
+    this.stage = stage;
+    for (const d of this.decks) stage.appendChild(d.el);
+    this.layout();
+    return () => {
+      if (this.stage === stage) this.pause();
+    };
+  }
+
+  setPlan(plan: Plan | null): void {
+    this.plan = plan;
+    for (const d of this.decks) d.at = -1;
+    const duration = plan ? durationOf(plan.placed) : 0;
+    usePlayer.setState({ duration });
+    if (!plan?.placed.length) {
+      this.pause();
+      usePlayer.setState({ time: 0 });
+      for (const d of this.decks) d.el.style.visibility = "hidden";
+      return;
+    }
+    this.seek(Math.min(usePlayer.getState().time, duration));
+  }
+
+  private media(i: number): Media | null {
+    const p = this.plan?.placed[i];
+    return (p && this.plan!.media[p.clip.media_id]) || null;
+  }
+
+  private stand(deck: Deck, i: number, t: number): void {
+    const m = this.media(i);
+    deck.at = m ? i : -1;
+    if (m) deck.open(mediaUrl(m), t);
+  }
+
+  seek(time: number): void {
+    const { plan } = this;
+    if (!plan?.placed.length) return;
+    const t = Math.min(Math.max(time, 0), durationOf(plan.placed));
+    this.index = clipAt(plan.placed, t);
+    const m = this.media(this.index);
+    const back = this.decks[1 - this.front];
+    if (m && !this.decks[this.front].shows(mediaUrl(m)) && back.shows(mediaUrl(m))) this.swap();
+    this.stand(this.decks[this.front], this.index, sourceTime(plan.placed[this.index], t));
+    usePlayer.setState({ time: t });
+    this.layout();
+    this.prepare();
+    this.syncSounds(true);
+    if (usePlayer.getState().playing) void this.decks[this.front].el.play().catch(() => {});
+  }
+
+  /** Show a frame of a clip that may lie outside its edges, while they are dragged. */
+  peek(clipIndex: number, source: number): void {
+    this.pause();
+    this.index = clipIndex;
+    this.stand(this.decks[this.front], clipIndex, source);
+    this.layout();
+  }
+
+  /** The next clip that needs a jump. */
+  private nextJump(): number {
+    const { placed } = this.plan!;
+    let i = this.index + 1;
+    while (i < placed.length && continues(placed[i - 1].clip, placed[i].clip)) i++;
+    return i < placed.length ? i : -1;
+  }
+
+  private prepare(): void {
+    const next = this.nextJump();
+    const back = this.decks[1 - this.front];
+    back.el.pause();
+    if (next >= 0 && back.at !== next) this.stand(back, next, this.plan!.placed[next].clip.in_sec);
+    else if (next < 0) back.at = -1;
+  }
+
+  private swap(): void {
+    this.front = 1 - this.front;
+  }
+
+  private layout(): void {
+    const { plan } = this;
+    const front = this.decks[this.front];
+    this.decks[1 - this.front].el.style.visibility = "hidden";
+    const p = plan?.placed[this.index];
+    const m = this.media(this.index);
+    if (!plan || !p || !m) {
+      front.el.style.visibility = "hidden";
+      return;
+    }
+    this.arrange(front, p, m);
+    front.el.style.visibility = m.is_audio_only ? "hidden" : "visible";
+    front.volume(plan.sourceVolume * p.clip.volume, this.ctx);
+  }
+
+  private arrange(deck: Deck, p: Placed, m: Media): void {
+    if (m.is_audio_only) return;
+    const first = this.plan!.placed[0];
+    const target = targetSize(this.plan!.canvas, this.plan!.media[first.clip.media_id] ?? undefined);
+    const { rect: [x, y, w, h], clip } = pictureOf(this.plan!.canvas, p.clip, m, target);
+    Object.assign(deck.el.style, {
+      left: `${(x / target[0]) * 100}%`, top: `${(y / target[1]) * 100}%`,
+      width: `${(w / target[0]) * 100}%`, height: `${(h / target[1]) * 100}%`,
+      clipPath: clip ? `inset(${clip[1]}% ${100 - clip[0] - clip[2]}% ${100 - clip[1] - clip[3]}% ${clip[0]}%)` : "none",
+    });
+  }
+
+  toggle(): void {
+    if (usePlayer.getState().playing) this.pause();
+    else this.play();
+  }
+
+  play(): void {
+    const { plan } = this;
+    if (!plan?.placed.length) return;
+    this.unlock();
+    const { time, duration } = usePlayer.getState();
+    if (time >= duration - 0.05) this.seek(0);
+    else if (this.decks[this.front].at !== this.index) this.seek(time);
+    usePlayer.setState({ playing: true });
+    this.layout();
+    this.decks[this.front].el.play().catch((err) => {
+      if (err?.name === "NotAllowedError") this.pause();
+    });
+    this.syncSounds(true);
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(this.tick);
+  }
+
+  pause(): void {
+    cancelAnimationFrame(this.raf);
+    if (usePlayer.getState().playing) usePlayer.setState({ playing: false });
+    for (const d of this.decks) d.el.pause();
+    for (const s of this.sounds.values()) s.el.pause();
+  }
+
+  /** Browsers let an element play only after a tap started it, each one separately. */
+  private unlock(): void {
+    const { plan } = this;
+    const volumes = [
+      ...plan!.placed.map((p) => p.clip.volume * plan!.sourceVolume), ...plan!.tracks.map((t) => t.volume),
+      ...plan!.sources.flatMap((s) => s.linked_tracks.map((t) => t.volume)),
+    ];
+    if (!this.ctx && volumes.some((v) => v !== 0 && v !== 1)) {
+      const Context = window.AudioContext ?? (window as any).webkitAudioContext;
+      this.ctx = new Context();
+      // Otherwise an iPhone with the ring switch off plays nothing.
+      const session = (navigator as any).audioSession;
+      if (session) session.type = "playback";
+    }
+    if (this.ctx?.state !== "running") void this.ctx?.resume();
+    if (this.unlocked) return;
+    this.unlocked = true;
+    const back = this.decks[1 - this.front].el;
+    if (back.src) back.play().then(() => usePlayer.getState().playing && this.decks[this.front].el !== back && back.pause()).catch(() => (this.unlocked = false));
+    else this.unlocked = false;
+  }
+
+  private tick = (): void => {
+    const { plan } = this;
+    if (!plan || !usePlayer.getState().playing) return;
+    this.raf = requestAnimationFrame(this.tick);
+    const p = plan.placed[this.index];
+    const { el } = this.decks[this.front];
+    if (el.seeking || el.readyState < 2) return;
+    const left = p.clip.out_sec - el.currentTime;
+    if (left > 0.012 && !el.ended) {
+      usePlayer.setState({ time: Math.min(p.start + Math.max(0, el.currentTime - p.clip.in_sec), p.end) });
+      this.syncSounds();
+      return;
+    }
+    const next = this.index + 1;
+    if (next >= plan.placed.length) {
+      this.pause();
+      usePlayer.setState({ time: p.end });
+      return;
+    }
+    if (continues(p.clip, plan.placed[next].clip) && !el.ended) {
+      this.index = next;
+      this.layout();
+      return;
+    }
+    const back = this.decks[1 - this.front];
+    if (back.at === next) {
+      if (!back.ready) {
+        el.pause(); // hold the last frame until the next clip can go on
+        return;
+      }
+      void back.el.play().catch(() => {});
+      this.swap();
+      this.index = next;
+      this.layout();
+      el.pause();
+      this.prepare();
+    } else {
+      this.index = next;
+      this.stand(this.decks[this.front], next, plan.placed[next].clip.in_sec);
+      this.layout();
+      void el.play().catch(() => {});
+      this.prepare();
+    }
+    usePlayer.setState({ time: plan.placed[next].start });
+    this.syncSounds(true);
+  };
+
+  private syncSounds(jump = false): void {
+    const { plan } = this;
+    const { time, playing } = usePlayer.getState();
+    if (!plan) return;
+    const p = plan.placed[this.index];
+    const linked = plan.sources.find((s) => s.media_id === p?.clip.media_id)?.linked_tracks ?? [];
+    const wanted = new Map<string, [Track, number]>();
+    for (const t of linked) wanted.set(t.id, [t, sourceTime(p, time)]);
+    for (const t of plan.tracks) wanted.set(t.id, [t, time]);
+    for (const [id, s] of this.sounds) if (!wanted.has(id)) s.el.pause();
+    for (const [id, [track, at]] of wanted) {
+      let s = this.sounds.get(id);
+      if (!s) {
+        s = { el: new Audio(`/api/extra-audio/${id}`), gain: null };
+        s.el.preload = "auto";
+        this.sounds.set(id, s);
+      }
+      s.gain = setVolume(s.el, track.volume, this.ctx, s.gain);
+      const over = track.duration != null && at >= track.duration;
+      if (Math.abs(s.el.currentTime - at) > (jump ? 0.03 : DRIFT) && !s.el.seeking && !over) s.el.currentTime = at;
+      if (!playing || over) s.el.pause();
+      else if (s.el.paused) void s.el.play().catch(() => {});
+    }
+  }
+}
+
+export const player = new Player();
+(window as any).cutstormPlayer = { player, usePlayer };

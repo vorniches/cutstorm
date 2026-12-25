@@ -38,3 +38,7 @@ jobs:
       - name: Backend tests
         working-directory: backend
         run: pytest
+      - name: Browser tests
+        timeout-minutes: 15
+        working-directory: frontend
+        run: npx playwright install chromium && npx playwright test

@@ -12,6 +12,7 @@ UPLOADS_DIR=${UPLOADS_DIR:-/data/uploads} \
 OUTPUTS_DIR=${OUTPUTS_DIR:-/data/outputs} \
 MODELS_DIR=${MODELS_DIR:-/data/models} \
 STATIC_DIR=${STATIC_DIR:-/app/static} \
+PHONE_HOST=localhost \
 uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 UVICORN_PID=$!
 trap 'kill $UVICORN_PID 2>/dev/null || true' EXIT

@@ -1,6 +1,9 @@
 # Clips and the phone editor: implementation plan
 
-Status: planned, nothing built yet. Written against `master` at `bebd002`.
+Status: all four phases are built. Left to check by hand, because it needs the real things:
+pairing and the whole path on an iPhone and an Android phone, and Docker with `PHONE_HOST`.
+In automatic tests the phone is Chromium with touch, and WebKit, the engine of iPhones.
+Written against `master` at `bebd002`.
 
 ## Goal
 

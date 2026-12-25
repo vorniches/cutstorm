@@ -84,7 +84,8 @@ def list_projects() -> list[dict]:
                 found[f.stem] = project.model_copy(update={"updated_at": project.updated_at or f.stat().st_mtime})
     out = []
     for p in found.values():
-        cover = next((c.media_id for o in p.outputs for c in o.clips), None) or next((s.media_id for s in p.sources), None)
+        used = [c.media_id for o in p.outputs for c in o.clips] + [s.media_id for s in p.sources]
+        cover = next((m for m in dict.fromkeys(used) if storage.find_media_file(m)), None)
         out.append({
             "id": p.id, "name": p.name, "updated_at": p.updated_at, "cover": cover,
             "outputs": len(p.outputs), "clips": sum(len(o.clips) for o in p.outputs),
