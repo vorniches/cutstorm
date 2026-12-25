@@ -1,6 +1,6 @@
 /* A cutting room: dark neutral greys, small quiet type, panels parted by dark
  * seams, so that the picture is the only bright thing. Pages sit at the bottom of
- * a wide window. Colour has a meaning: red is the playhead, what is chosen and
+ * a wide window. Colour has a meaning: amber is the playhead, what is chosen and
  * what is being marked; blue is picture and green is sound on the strip. */
 @font-face { font-family: "Roboto UI"; font-weight: 100 900; font-stretch: 75% 100%; font-display: swap; src: url("./assets/fonts/roboto.woff2") format("woff2"); }
 
@@ -23,7 +23,7 @@
   --fg-muted: #92929b;
   --fg-dim: #74747e;
 
-  --signal: #ea5442;
+  --signal: #f2a11f;
   --picture: #4a7fae;
   --sound: #203c32;
   --wave: #67b391;
@@ -68,7 +68,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .primary, .strong { background: #5a5a64; color: #fff; }
 @media (hover: hover) { button.primary:hover:not(:disabled), .filebutton.primary:hover, button.strong:hover:not(:disabled) { background: #6a6a75; } }
 .primary:disabled { background: var(--control); color: var(--fg); }
-.mark-row .primary, .mark-row button.primary:hover:not(:disabled) { background: #c93f2f; }
+.mark-row .primary, .mark-row button.primary:hover:not(:disabled) { background: var(--signal); color: #1c1c1f; }
 .done { color: var(--wave); }
 .icon, .text, .tool, .choice button, .tabs button, .project, .output, .output-tools button, button.sentence, .when, .source, .zoom button, .topbar button:not(.primary), .left > button, .left .filebutton { background: transparent; }
 .wide { width: 100%; }
@@ -113,7 +113,7 @@ div.hint span { flex: 1; }
 .toggle input { appearance: none; flex: none; width: 32px; height: 18px; padding: 0; margin: 0; border: 0; border-radius: 9px; background: var(--field); box-shadow: inset 0 0 0 1px var(--border-2); position: relative; cursor: pointer; transition: background 120ms; }
 .toggle input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg-muted); transition: transform 120ms; }
 .toggle input:checked { background: var(--signal); box-shadow: none; }
-.toggle input:checked::after { background: #fff; }
+.toggle input:checked::after { background: #1c1c1f; }
 .toggle input:checked::after { transform: translateX(14px); }
 .slider { gap: 0; }
 .slider span { display: flex; justify-content: space-between; }
@@ -202,7 +202,7 @@ div.hint span { flex: 1; }
 .clip.selected .clip-body { box-shadow: 0 0 0 2px var(--signal); }
 .clip.selected { z-index: 2; }
 .handle { position: absolute; top: 0; bottom: 0; width: 44px; cursor: ew-resize; touch-action: none; z-index: 3; }
-.handle::after { content: ""; position: absolute; top: 0; bottom: 0; width: 10px; background: var(--signal) linear-gradient(#fff, #fff) center / 2px 16px no-repeat; }
+.handle::after { content: ""; position: absolute; top: 0; bottom: 0; width: 10px; background: var(--signal) linear-gradient(#1c1c1f, #1c1c1f) center / 2px 16px no-repeat; }
 .handle.in { right: 100%; }
 .handle.in::after { right: 0; border-radius: 2px 0 0 2px; }
 .handle.out { left: 100%; }
@@ -210,7 +210,7 @@ div.hint span { flex: 1; }
 .mark { position: absolute; top: 0; bottom: 0; background: rgb(74 127 174 / 0.35); border: 2px solid var(--picture); border-radius: var(--radius); }
 .mark span { position: absolute; left: 4px; right: 0; top: 2px; font-size: 10px; overflow: hidden; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 2px #000; }
 .mark.selected { border-color: var(--signal); z-index: 2; }
-.mark.open { background: rgb(234 84 66 / 0.35); border-color: var(--signal); pointer-events: none; }
+.mark.open { background: rgb(242 161 31 / 0.35); border-color: var(--signal); pointer-events: none; }
 .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--signal); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6); pointer-events: none; z-index: 4; }
 .playhead.fixed { left: 50%; bottom: auto; height: 72px; }
 .sorting .strip-content { visibility: hidden; }
