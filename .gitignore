@@ -44,3 +44,6 @@ data/fonts/
 data/cutstorm-native.log
 *.tsbuildinfo
 data/projects/
+# Projects, paired phones and settings.
+data/projects/
+data/*.json
