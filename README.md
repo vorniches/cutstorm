@@ -90,6 +90,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Also runs without Docker (`scripts/run-native.sh`)
 - [x] **Script it**
     - [x] Create a ready-to-edit project in one API call: video, audio tracks, preset, subtitles
+    - [x] Draw a live HTML page into a clip, words included (API)
     - [x] Presets for style, placement and canvas (`shorts`: 9:16 karaoke)
 
 Not in scope: AI clip picking, several people in one project at once, AI avatars or dubbing, several layers of video. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
@@ -170,6 +171,37 @@ Another program can hand Cut/Storm a finished cut and get a project back that is
 `GET /api/projects/<id>` gives the whole project: its sources, and its outputs, each a list of clips (`media_id`, `in_sec`, `out_sec`). Change it and send it back with `PUT /api/projects/<id>` as `{"base_revision": <the revision you read>, "project": {...}}`; if somebody else saved in between, the answer is 409.
 
 `POST /api/projects/<id>/exports` renders the saved project, `{"outputs": [...]}` picks some of its videos. It answers at once; `GET /api/exports?project_id=<id>` tells how far they are, `GET /api/projects/<id>/download?output=<id>` fetches one, and without `output` all of them in a ZIP.
+
+### Live pages
+
+A clip can be an HTML page instead of a recorded file: a talking avatar, a chart that builds up, a title. `POST /api/live` draws it frame by frame into a 1920x1080 video without sound.
+
+```json
+{"name": "host", "page": "<!doctype html>...", "values": {"shot": "close"}}
+```
+
+The page is one HTML file that sets `window.clip`:
+
+```js
+window.clip = {
+  // Optional. A setting missing from `values` takes its `value`.
+  settings: [{ id: "shot", type: "choice", label: "Shot", options: ["main", "close"], value: "main" }],
+  // Resolves when fonts and textures are ready. `fps` (30) and `words` may be left out.
+  async open(values) { return { duration: 4.2, fps: 30, words: [{ start: 0, end: 0.4, text: "Hello," }] }; },
+  // Draws the moment `t`. The same `t` always gives the same picture.
+  async draw(t) {},
+  // Optional: the element that holds the whole picture. Without it the page is photographed.
+  canvas: document.querySelector("canvas"),
+};
+```
+
+It runs without network, without storage and apart from Cut/Storm: images, fonts and data have to be inside the file.
+
+The answer comes at once and has the `id` of the media. The page is drawn in the same queue as the exports; `GET /api/media/<id>` tells how far it is (`status`, `percent`), or why it failed (`error`). Once `status` is `done` it is a video like any other: add it to the `sources` of a project and use it in clips. The words become its transcript. The same page with the same values is not drawn again, and `POST /api/export/<id>/cancel` stops a drawing.
+
+Progress and errors are kept until the server restarts; after that an unfinished page answers 404, send it again. A file that no project uses is deleted after a day.
+
+For a recording that does not exist yet, send its length and words instead of a page: `{"name": "line 4", "duration": 2.5, "words": [...]}` gives silence with a transcript, ready at once.
 
 ### Timing a known text
 

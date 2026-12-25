@@ -13,12 +13,12 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
-from . import clips_export, export_jobs, light, projects, renderer, silence, storage, timeline, ws
+from . import clips_export, export_jobs, light, live, projects, renderer, silence, storage, timeline, ws
 from .ingest import transcribe_media, transcribe_tasks
-from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim
+from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim, Word
 from .projects import Output, Project
 from .routes_export import _encode_gif, plan_export, render_plan
 from .transcribe import probe
@@ -196,10 +196,34 @@ class Pauses(BaseModel):
 @router.get("/api/media/{media_id}")
 def get_media(media_id: str) -> dict:
     validate_video_id(media_id)
-    info = media_info(media_id)
+    info = live.state(media_id) or media_info(media_id)
     if info is None:
         raise HTTPException(status_code=404, detail="video not found")
     return info
+
+
+class Live(BaseModel):
+    """A page to draw, or without one the length and the words of a silent stand-in."""
+
+    name: str = Field(min_length=1, max_length=200)
+    page: str | None = None
+    values: dict = Field(default_factory=dict)
+    duration: float | None = None
+    words: list[Word] = Field(default_factory=list)
+
+
+@router.post("/api/live")
+def make_live(req: Live) -> dict:
+    """Make a media file. A page is drawn in the background: ask /api/media/<id> how far it is."""
+    if (req.page is None) == (req.duration is None):
+        raise HTTPException(status_code=422, detail="send either a page or a duration")
+    if req.page is not None:
+        return get_media(live.start(req.page, req.values, req.name))
+    try:
+        timing = live.Timing(duration=req.duration, words=req.words)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()[0]["msg"])
+    return get_media(live.make_silence(timing, req.name))
 
 
 @router.get("/api/media/{media_id}/light")

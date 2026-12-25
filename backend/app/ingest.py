@@ -366,6 +366,17 @@ def _start_transcription(
     transcribe_tasks[video_id] = (task, cancel_flag)
 
 
+def write_media_meta(media_id: str, info: ProbeInfo, name: str | None, segments: list[Segment]) -> None:
+    """Describe a file that belongs to projects of clips and is no project itself."""
+    meta = TranscribeResponse(
+        video_id=media_id, duration=info.duration, width=info.width, height=info.height,
+        segments=segments, original_filename=name, is_audio_only=info.is_audio_only,
+        status="done", percent=100,
+    ).model_dump(mode="json")
+    meta |= {"media_only": True, "_cache_key": "__no_subs__"}
+    atomic_write_text(meta_path(media_id), json.dumps(meta))
+
+
 async def add_media(tmp_path: Path, ext: str, filename: str | None) -> str:
     """Take in a file for a project made of clips. Returns its media id.
 
@@ -374,13 +385,7 @@ async def add_media(tmp_path: Path, ext: str, filename: str | None) -> str:
     media_id, _final, info = await asyncio.to_thread(_store_media, tmp_path, ext, filename)
     with meta_lock:
         if not meta_path(media_id).exists():
-            meta = TranscribeResponse(
-                video_id=media_id, duration=info.duration, width=info.width, height=info.height,
-                segments=[], original_filename=filename, is_audio_only=info.is_audio_only,
-                status="done", percent=100,
-            ).model_dump(mode="json")
-            meta |= {"media_only": True, "_cache_key": "__no_subs__"}
-            atomic_write_text(meta_path(media_id), json.dumps(meta))
+            write_media_meta(media_id, info, filename, [])
     light.ensure(media_id)
     return media_id
 
