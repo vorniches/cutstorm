@@ -10,7 +10,7 @@ from fractions import Fraction
 from typing import Callable
 
 from .models import Segment, Word
-from .projects import Clip, Effect, Frame, Insert, Pin
+from .projects import Clip, Effect, Fit, Frame, Insert, Pin
 
 # Clips this close together show the source without a cut.
 JOIN_EPS = 1e-3
@@ -40,8 +40,8 @@ def continues(a: Clip, b: Clip) -> bool:
 def _same_look(a: Clip, b: Clip) -> bool:
     """One picture could show both. A move "until the end" ends in each clip by itself."""
     def moves(c: Clip) -> list[dict]:
-        return [m.model_dump(exclude={"id", "check"}) for m in c.moves]
-    return a.volume == b.volume and a.frame == b.frame and moves(a) == moves(b) and all(m.duration != "next" for m in a.moves)
+        return [m.model_dump(exclude={"id", "check", "was"}) for m in c.moves]
+    return a.volume == b.volume and a.frame == b.frame and a.fit == b.fit and moves(a) == moves(b) and all(m.duration != "next" for m in a.moves)
 
 
 def merged(clips: list[Clip]) -> list[Clip]:
@@ -182,6 +182,13 @@ def framed(
     left = (tw - w) * (x / 100 if w > tw else 0.5)
     top = (th - h) * (y / 100 if h > th else 0.5)
     return left, top, w, h
+
+
+def region(fit: Fit) -> tuple[float, float, float, float]:
+    """The part of a picture that stands for the whole of it: left, top, width, height, all 0..1. It goes past
+    the picture where the picture was moved away from an edge."""
+    k = 1 / fit.scale
+    return (0.5 - (0.5 + fit.x) * k), (0.5 - (0.5 + fit.y) * k), k, k
 
 
 def laid(

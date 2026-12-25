@@ -1,6 +1,6 @@
 /** Moves of the frame: on the strip, and in the Frame panel. */
 import { player } from "../project/player";
-import { changeMove, removeItem, shiftMove, snapToWords } from "../project/ops";
+import { changeMove, confirmPlace, removeItem, shiftMove, snapToWords } from "../project/ops";
 import { currentOutput, editOutput, gesture, report, set, useEditor } from "../project/store";
 import { lengthOf, placeMoves, placeOutput, transcriptOf, type PlacedMove } from "../project/timeline";
 import type { Clip, Frame, Move } from "../project/types";
@@ -83,7 +83,7 @@ export function Moves({ clip, move }: { clip: Clip; move?: Move }) {
           {own.check && (
             <div className="stack check-note" data-testid="check-note">
               <p>The word it was on is not said in this take, so its place is a guess.</p>
-              <button type="button" onClick={() => change({ check: false })} data-testid="check-done">The place is right</button>
+              <button type="button" onClick={() => editOutput((o) => confirmPlace(o, own.id))} data-testid="check-done">The place is right</button>
             </div>
           )}
           <p className="hint">Zoom and place above are where this move arrives.</p>

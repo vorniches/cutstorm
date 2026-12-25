@@ -28,8 +28,12 @@ let onPhone = false;
 export const setOnPhone = (v: boolean) => (onPhone = v);
 export const isPhone = () => onPhone;
 
+/** Safari shows transparency in HEVC only, and the small copy is that. Every browser on an iPhone is Safari. */
+const safari = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent);
+const wantsLight = (m: Media) => !m.picture && !m.is_audio_only && (m.alpha ? safari : onPhone);
+
 export function mediaUrl(m: Media): string {
-  return local.get(m.id) ?? (onPhone && m.light ? `/api/media/${m.id}/light` : `/api/video/${m.id}`);
+  return local.get(m.id) ?? (wantsLight(m) && m.light ? `/api/media/${m.id}/light` : `/api/video/${m.id}`);
 }
 
 // ---------- settings of recognition ----------
@@ -249,8 +253,10 @@ export function watchMedia(): void {
     const upload = useUploads.getState()[id];
     if (!m && !upload) void lookUp(id, name);
     if (m?.status === "pending") wanted.add(id);
-    if (m && !upload && onPhone && !m.light && !m.is_audio_only) again = true;
+    if (m && !upload && wantsLight(m) && !m.light) again = true;
   }
+  const over = (project?.outputs ?? []).flatMap((o) => o.inserts.map((i) => i.media_id)).filter((id) => media[id]?.alpha && wantsLight(media[id]!));
+  if (over.some((id) => !media[id]!.light)) again = true;
   for (const [id, stop] of followed) {
     if (!wanted.has(id)) {
       stop();
@@ -261,9 +267,9 @@ export function watchMedia(): void {
   clearTimeout(polling);
   if (again) {
     polling = setTimeout(async () => {
-      for (const s of useEditor.getState().project?.sources ?? []) {
-        const m = useEditor.getState().media[s.media_id];
-        if (m && !m.light && !m.is_audio_only && !useUploads.getState()[m.id]) await refreshLight(m.id);
+      for (const id of new Set([...(useEditor.getState().project?.sources ?? []).map((s) => s.media_id), ...over])) {
+        const m = useEditor.getState().media[id];
+        if (m && !m.light && wantsLight(m) && !useUploads.getState()[m.id]) await refreshLight(m.id);
       }
       watchMedia();
     }, 4000);

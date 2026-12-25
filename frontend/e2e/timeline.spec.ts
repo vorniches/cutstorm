@@ -1,7 +1,8 @@
 /** The page and the server must agree where every frame and word goes. */
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { camera, captions, framed, laid, place, placeEffects, placeInserts, pose } from "../src/project/timeline";
+import { camera, captions, fitted, framed, laid, place, placeEffects, placeInserts, pose, region } from "../src/project/timeline";
+import { divideInto, divideLine } from "../src/project/line";
 
 const cases = JSON.parse(readFileSync("../backend/tests/cases/timeline_cases.json", "utf8"));
 
@@ -37,6 +38,21 @@ for (const c of cases.framed) {
     rect.forEach((v, i) => expect(v).toBeCloseTo(c.rect[i], 1));
   });
 }
+
+for (const c of cases.region) {
+  test(`region: ${c.name}`, () => {
+    fitted(c.rect, c.fit).forEach((v, i) => expect(v).toBeCloseTo(c.real[i], 1));
+    region(c.fit).forEach((v, i) => expect(v).toBeCloseTo(c.seen[i]));
+  });
+}
+
+test("a text is divided with its words", () => {
+  const said = (text: string) => text.split(" ").map((t, i) => ({ text: t, start: i, end: i + 0.8 }));
+  expect(divideLine("Jia Tan helps the project. Nobody knows him.", said("Zhetan helps the project. Nobody knows him."), 4)).toEqual(["Jia Tan helps the project.", "Nobody knows him."]);
+  expect(divideLine("We thank Jia Tan. He left.", said("We thank Zhetan. He left."), 3)).toEqual(["We thank Jia Tan.", "He left."]);
+  expect(divideLine("We thank Jia Tan. He left.", said("We thank Zhetan. He left."), 2)).toEqual(["We thank", "Jia Tan. He left."]);
+  expect(divideInto("One two three four.", said("One two three four."), [1, 3])).toEqual(["One", "two three", "four."]);
+});
 
 for (const c of cases.laid) {
   test(`laid: ${c.name}`, () => {

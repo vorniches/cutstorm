@@ -1,11 +1,13 @@
 """Live pages and silent stand-ins turned into media files."""
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
 
 import pytest
 
-from app import export_jobs, live, projects, storage
+from app import export_jobs, light, live, projects, storage
 from app.transcribe import probe
 from tests.test_clip_projects import OUT1, client, clip, colour, data, export, frames, media, project  # noqa: F401
 
@@ -219,3 +221,77 @@ def test_a_page_stands_between_two_videos(client, data):
     assert len(seen) == 90
     assert probe(storage.output_path(OUT1)).has_audio
     assert all(near(f, (0, 0, 0)) for f in seen[30:45]) and all(near(f, (0, 255, 0)) for f in seen[45:60])
+
+
+# Half of the frame is empty, a quarter is seen through by half.
+CLEAR = """<!doctype html><body><canvas></canvas><script>
+const canvas = document.querySelector("canvas"), g = canvas.getContext("2d");
+window.clip = {
+  %s alpha: true,
+  async open() { return { duration: 0.5 }; },
+  async draw() {
+    canvas.width = innerWidth; canvas.height = innerHeight;
+    document.body.style.margin = 0;
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = "rgb(255, 0, 0)"; g.fillRect(0, 0, innerWidth / 4, innerHeight);
+    g.fillStyle = "rgba(255, 0, 0, 0.5)"; g.fillRect(innerWidth / 4, 0, innerWidth / 4, innerHeight);
+  },
+};
+</script>"""
+
+
+@pytest.mark.parametrize("canvas", ["canvas,", ""], ids=["canvas", "photographed"])
+def test_a_page_can_be_seen_through(client, data, canvas):
+    from tests.test_inserts import at, insert
+    made = make(client, CLEAR % canvas)
+    assert (made["status"], made["alpha"], made["error"]) == ("done", True, None)
+    assert client.get(f"/api/video/{made['id']}").headers["content-type"] == "video/webm"
+    lime = media(data, "b" * 16, *colour("lime", size="1920x1080"))
+    over = insert(made["id"], ("b0", 0.2), ("b0", 0.6), backdrop=False)
+    fly = {**over, "enter": {"kind": "fade", "duration": 0.1}}
+    wide = {"canvas": {"preset": "source", "bg_color": "#0000FF"}}
+    done = export(client, project([
+        {"id": OUT1, **wide, "clips": [clip(made["id"], 0, 0.4)]},
+        {"id": "2" * 16, **wide, "clips": [clip(lime, 0, 1)], "inserts": [over]},
+        {"id": "3" * 16, **wide, "clips": [clip(lime, 0, 1)], "inserts": [fly]},
+        {"id": "4" * 16, **wide, "clips": [{**clip(made["id"], 0, 0.4), "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 1.2}}]},
+    ]))
+    assert all(d["state"] == "done" for d in done.values()), done
+    alone = storage.output_path(OUT1)
+    assert near(at(alone, 5, 0.1, 0.5), (255, 0, 0), 12)
+    assert near(at(alone, 5, 0.4, 0.5), (128, 0, 128), 14)
+    assert near(at(alone, 5, 0.8, 0.5), (0, 0, 255), 12)
+    assert near(at(storage.output_path("4" * 16), 5, 0.8, 0.5), (0, 0, 255), 12)
+    for out in ("2" * 16, "3" * 16):
+        found = storage.output_path(out)
+        assert near(at(found, 12, 0.1, 0.5), (255, 0, 0), 14)
+        assert near(at(found, 12, 0.4, 0.5), (128, 128, 0), 16)
+        assert near(at(found, 12, 0.8, 0.5), (0, 255, 0), 12)
+    final = storage.find_final(made["id"])
+    assert (final.suffix, probe(final).alpha, probe(final).width) == (".webm", True, 1920)
+    projects.delete_media(made["id"])
+    assert not final.exists()
+
+
+def test_an_uploaded_video_with_transparency_gets_a_preview_that_has_it(data):
+    from app import ingest
+    src = data / "uploads" / f"{'e' * 16}.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=320x180:r=30:d=0.3,format=yuva444p10le",
+                    "-c:v", "prores_ks", "-profile:v", "4444", str(src)], check=True)
+    assert probe(src).alpha
+    ingest._ensure_preview("e" * 16, src)
+    deadline = time.time() + 20
+    while storage.find_preview("e" * 16) is None and time.time() < deadline:
+        time.sleep(0.05)
+    made = storage.find_preview("e" * 16)
+    assert made.suffix == ".webm" and probe(made).alpha
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="only a Mac makes it")
+def test_safari_gets_a_copy_with_transparency(client):
+    made = make(client, CLEAR % "canvas,")
+    deadline = time.time() + 30
+    while (r := client.get(f"/api/media/{made['id']}/light")).status_code != 200 and time.time() < deadline:
+        time.sleep(0.1)
+    assert r.headers["content-type"] == "video/mp4"
+    assert probe(light.light_path(made["id"])).video_codec == "hevc"

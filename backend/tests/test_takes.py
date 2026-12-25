@@ -66,11 +66,57 @@ def test_a_moment_goes_to_the_same_word_though_it_is_said_twice():
 
 def test_a_moment_whose_word_is_gone_lies_between_its_neighbours_and_says_so():
     line = said("The letter from Finland arrives on Monday morning at nine")
-    other = said("The letter from Sweden arrives on Monday morning at nine", 10)
+    other = said("The letter from arrives on Monday morning at nine", 10)
     (found,) = takes.match(line, other, [line[3].start, line[4].start])
     lost, kept = found["moments"]
-    assert not lost["sure"] and other[2].end <= lost["at"] <= other[4].start
-    assert kept == {"at": other[4].start, "sure": True}
+    assert not lost["sure"] and other[2].end <= lost["at"] <= other[3].start
+    assert kept == {"at": other[3].start, "sure": True}
+
+
+@pytest.mark.parametrize("heard, word", [("Zhetan", "Zhetan"), ("Gia Tan", "Gia"), ("Jet A On", "Jet")])
+def test_a_word_heard_otherwise_in_the_same_place_is_the_same_word(heard, word):
+    line, other = said("Nobody knows the attacker Jia Tan who writes a mail"), said(f"Nobody knows the attacker {heard} who writes a mail", 30)
+    at = line[4].start
+    (found,) = takes.match(line, other, [at])
+    (there,) = found["moments"]
+    assert there == {"at": pytest.approx(next(w.start for w in other if w.text == word)), "sure": True}
+    (back,) = takes.match(other, line, [there["at"]])
+    assert back["moments"] == [{"at": pytest.approx(at), "sure": True}]
+
+
+def test_the_edges_of_a_clip_go_to_the_edges_and_back():
+    line, other = said("one two three", 0.55), said("one two three", 40, 0.7)
+    here, there = (0.0, 2.4), (39.85, 42.2)
+    moments = [0.0, 0.2, line[1].start, 2.4]
+    (found,) = takes.match(line, other, moments, edges=here, into=there)
+    at = [m["at"] for m in found["moments"]]
+    assert at[0] == there[0] and at[-1] == there[1] and at == sorted(at) and all(m["sure"] for m in found["moments"])
+    (back,) = takes.match(other, line, at, edges=there, into=here)
+    assert [m["at"] for m in back["moments"]] == pytest.approx(moments, abs=0.004)
+
+
+def test_the_text_of_a_line_finds_what_was_heard_otherwise():
+    text = "For years the library liblzma belongs to one man called Lasse Collin, and then a certain Jia Tan helps him."
+    heard = said("Again. For years the library lib LZMA belongs to one man called Lassie Colin. And then a certain Zhetan helped him. After that.", 5)
+    (found,) = takes.match([], heard, [], text=text)
+    assert found["in_sec"] < heard[1].start < heard[-3].end < found["out_sec"]
+    new = [(round(c["start"], 2), " ".join(w["text"] for w in c["words"])) for c in found["spelling"]]
+    start = lambda word: round(next(w.start for w in heard if w.text == word), 2)
+    # "helped" was said, so it stays.
+    assert new == [(start("lib"), "liblzma"), (start("Lassie"), "Lasse"), (start("Colin."), "Collin."), (start("Zhetan"), "Jia Tan")]
+
+
+@pytest.mark.parametrize("text, heard, want", [
+    ("He has a big server.", "He has a large server.", []),
+    ("Nobody cares about it.", "Nobody cared about it.", []),
+    ("It runs OpenSSH here.", "It runs openssh here.", ["OpenSSH"]),
+    ("The server is slow.", "the server is slow.", []),
+    ("Then xz arrives.", "Then xz arrives.", []),
+    ("Then one day we ask Jia Tan.", "Then one day we ask everybody.", []),
+])
+def test_only_a_misheard_word_takes_the_spelling_of_the_text(text, heard, want):
+    (found,) = takes.match([], said(heard), [], text=text)
+    assert [w["text"] for c in found["spelling"] for w in c["words"]] == want
 
 
 def test_moments_in_pauses_and_outside_stay_in_order():

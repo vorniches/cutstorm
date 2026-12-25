@@ -5,13 +5,13 @@ import { isPhone } from "../project/media";
 import { changeSetting, forgetChange, redrawKey, useRedraws, valuesOf, type Values } from "../project/live";
 import { player, usePlayer } from "../project/player";
 import { currentOutput, useEditor } from "../project/store";
-import { clipAt, pictureAt, sourceTime, type Placed } from "../project/timeline";
+import { clipAt, fitOf, pictureAt, sourceTime, type Placed } from "../project/timeline";
 import type { LiveSetting } from "../project/types";
-import { chosenClip, here } from "./actions";
+import { chosenClip, here, layerOf } from "./actions";
 import { Choice, Slider } from "./ui";
 
 /** The size drafts are drawn in. */
-const PAGE: [number, number] = [1280, 720];
+export const PAGE: [number, number] = [1280, 720];
 
 function Setting({ s, value, onChange }: { s: LiveSetting; value: unknown; onChange: (v: unknown) => void }) {
   const label = s.label ?? s.id;
@@ -36,7 +36,9 @@ export function SettingsPanel() {
   const media = useEditor((s) => s.media);
   useEditor((s) => s.clipId);
   usePlayer((s) => Math.floor(s.time * 4)); // the clip under the playhead
-  const clip = chosenClip();
+  const itemId = useEditor((s) => s.itemId);
+  const insert = output.inserts.find((x) => x.id === itemId && media[x.media_id]?.live);
+  const clip = insert ?? chosenClip();
   const redraws = useRedraws();
   const pageError = usePageError();
   const m = clip && media[clip.media_id];
@@ -49,11 +51,15 @@ export function SettingsPanel() {
     const h = here();
     const i = h?.placed.findIndex((p) => p.clip.id === clip.id) ?? -1;
     if (h && i >= 0 && i !== h.index) player.seek(h.placed[i].start);
+    const x = h && insert && layerOf(h.output, h.placed).inserts.find((s) => s.insert.id === insert.id);
+    const { time } = usePlayer.getState();
+    if (x && (time < x.start || time >= x.end)) player.seek(Math.min(x.end - 0.05, x.start + Math.min(1, (x.end - x.start) / 2)));
     changeSetting(output.id, clip, patch);
   };
   const error = redraw && (redraw.error ?? pageError);
   return (
     <div className="stack" data-testid="settings">
+      {insert && <h3 className="cut-off">{insert.name ?? "Insert"}</h3>}
       {m.live.settings.map((s) => <Setting key={s.id} s={s} value={values[s.id]} onChange={(v) => change({ [s.id]: v })} />)}
       {!m.live.settings.length && <p className="hint">This page has no settings.</p>}
       {redraw && (
@@ -84,16 +90,16 @@ function usePageError(): string | null {
 
 export function LiveFrame({ placed, canvas, target, scale }: { placed: Placed[]; canvas: CanvasConfig; target: [number, number]; scale: number }) {
   const { time, playing, peeking } = usePlayer();
-  const { media, panel, outputId } = useEditor();
+  const { project, media, panel, outputId } = useEditor();
   const redraws = useRedraws();
   const p = placed[clipAt(placed, time)];
   const m = p && media[p.clip.media_id];
   const redraw = p && redraws[redrawKey(outputId ?? "", p.clip.id)];
   // The file is what gets exported. The page is there to see settings change.
   if (!m?.live || isPhone() || (panel !== "settings" && !redraw)) return null;
-  const { rect: [x, y, w, h], clip } = pictureAt(canvas, p.clip, m, target, sourceTime(p, time));
+  const { rect: [x, y, w, h], clip } = pictureAt(canvas, p.clip, m, target, sourceTime(p, time), fitOf(project!.sources, p.clip));
   return (
-    <div className="live" style={{
+    <div className={`live${m.alpha ? " clear" : ""}`} style={{
       left: x * scale, top: y * scale, width: PAGE[0], height: PAGE[1], transform: `scale(${(w * scale) / PAGE[0]}, ${(h * scale) / PAGE[1]})`,
       clipPath: clip ? `inset(${clip[1]}% ${100 - clip[0] - clip[2]}% ${100 - clip[1] - clip[3]}% ${clip[0]}%)` : undefined,
     }}>
@@ -104,7 +110,7 @@ export function LiveFrame({ placed, canvas, target, scale }: { placed: Placed[];
 
 type Asked = { clip: string; values: Values; t: number };
 
-function Page({ code, clip, values, t, still }: Asked & { code: string; still: boolean }) {
+export function Page({ code, clip, values, t, still }: Asked & { code: string; still: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const wanted = useRef<Asked | null>(null);
   const asked = useRef<{ n: number; what: string; clip: string } | null>(null);

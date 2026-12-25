@@ -8,6 +8,13 @@ export type Track = {
   offset: number;
 };
 
+/** How a recording is shifted (in widths and heights) and enlarged around its middle, to lie where another picture did.
+ * The frame and its moves come on top of it. */
+export type Fit = { x: number; y: number; scale: number };
+
+/** Where something was before its word went missing. */
+export type Was = { media_id: string; at: number };
+
 export type Source = {
   media_id: string;
   name: string | null;
@@ -17,6 +24,8 @@ export type Source = {
   caption_track: string;
   /** Of the file's own sound. 0 when a separate microphone replaces it. */
   volume: number;
+  /** Of everything cut from this file, unless a clip has its own. */
+  fit?: Fit | null;
 };
 
 /** How a clip sits in the canvas; x and y (0..100) say which part stays visible. */
@@ -33,10 +42,11 @@ export type Move = {
   frame: Frame;
   curve: "smooth" | "out" | "linear";
   check: boolean;
+  was?: Was | null;
 };
 
 /** Another recording that can stand in the place of a clip. */
-export type Take = { media_id: string; in_sec: number; out_sec: number };
+export type Take = { media_id: string; in_sec: number; out_sec: number; fit?: Fit | null };
 
 export type Clip = {
   id: string;
@@ -49,6 +59,10 @@ export type Clip = {
   moves: Move[];
   /** The other takes; the one in use is the clip itself. */
   takes: Take[];
+  /** In the place of the one its source has. */
+  fit?: Fit | null;
+  /** What should be said here, spelled as it should be. */
+  line?: string | null;
 };
 
 export type Captions = {
@@ -61,7 +75,11 @@ export type Captions = {
 };
 
 /** A moment of a clip as a time in its source, so cutting around it does not move it. */
-export type Pin = { clip: string; at: number };
+export type Pin = {
+  clip: string; at: number;
+  /** Set while its place is a guess: there it goes back to when the old take returns. */
+  was?: Was | null;
+};
 
 /** How an insert comes into the picture or leaves it. */
 export type Motion = { kind: "fade" | "fly" | "zoom"; duration: number; side: "left" | "right" | "top" | "bottom" };
@@ -148,6 +166,8 @@ export type Media = {
   live?: Live | null;
   /** Not a video: it has no length and is only shown over clips. */
   picture?: boolean;
+  /** Parts of it can be seen through. */
+  alpha?: boolean;
 };
 
 export type LiveSetting = {

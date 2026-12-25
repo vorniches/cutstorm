@@ -37,7 +37,7 @@ from .ingest import write_media_meta
 from .models import Segment, Word
 from .sentence_chunks import chunks_by_sentence
 from .transcribe import probe
-from .video_codec import h264_args
+from .video_codec import clear_args, h264_args
 
 log = logging.getLogger("cutstorm")
 
@@ -60,15 +60,15 @@ HTMLCanvasElement.prototype.getContext = function (kind, options) {
 };
 """
 _OPEN = """async (given) => {
-  const settings = window.clip.settings ?? [];
+  const { settings = [], alpha = false } = window.clip;
   const values = Object.fromEntries(settings.map((s) => [s.id, s.value]));
   const { duration, fps, words } = await window.clip.open({ ...values, ...given });
-  return { duration, fps: fps ?? 30, words: words ?? [], settings };
+  return { duration, fps: fps ?? 30, words: words ?? [], settings, alpha: !!alpha };
 }"""
 # The picture of a canvas, or null when the page has to be photographed.
 _DRAW = """async (t) => {
   await window.clip.draw(t);
-  return window.clip.canvas ? window.clip.canvas.toDataURL("image/jpeg", 0.97).split(",")[1] : null;
+  return window.clip.canvas ? (window.clip.alpha ? window.clip.canvas.toDataURL("image/png") : window.clip.canvas.toDataURL("image/jpeg", 0.97)).split(",")[1] : null;
 }"""
 
 
@@ -133,6 +133,8 @@ class Timing(BaseModel):
 
 class Opened(Timing):
     fps: int = Field(ge=1, le=60)
+    # What the page does not draw can be seen through.
+    alpha: bool = False
     # As the page gives them; only the editor reads them.
     settings: list[dict] = Field(default_factory=list)
 
@@ -228,6 +230,11 @@ def _part(ext: str) -> Path:
     return Path(name)
 
 
+def _drawn(part: Path, opened: Opened) -> Path:
+    """The file a page is written to. Only a webm keeps its transparency."""
+    return part.with_suffix(".webm") if opened.alpha else part
+
+
 def make_silence(timing: Timing, name: str) -> str:
     """A silent recording with a transcript. Returns its media id."""
     media_id = _id("silence", timing.model_dump())
@@ -291,7 +298,7 @@ def change(media_id: str, values: dict) -> str | None:
 
 def unfinished(media_id: str) -> bool:
     """Only the draft of this page is there."""
-    return recipe(media_id) is not None and not storage.final_path(media_id).exists()
+    return recipe(media_id) is not None and storage.find_final(media_id) is None
 
 
 def finish(media_id: str, job: ExportJob, on_percent: Callable[[int], None]) -> None:
@@ -302,14 +309,16 @@ def finish(media_id: str, job: ExportJob, on_percent: Callable[[int], None]) -> 
         raise RuntimeError("The page of a live clip is no longer on the server. Send it again.")
     part = _part("mp4")
     try:
-        asyncio.run(_draw(page, made_from["values"], part, job, (WIDTH, HEIGHT), lambda **now: on_percent(now.get("percent", 0))))
-        part.replace(storage.final_path(media_id))
+        opened = asyncio.run(_draw(page, made_from["values"], part, job, (WIDTH, HEIGHT), lambda **now: on_percent(now.get("percent", 0))))
+        drawn = _drawn(part, opened)
+        drawn.replace(storage.final_path(media_id, drawn.suffix[1:]))
     except Exception as exc:
         if job.cancelled:
             raise
         raise RuntimeError(f"A live clip could not be drawn: {_reason(exc)}") from exc
     finally:
-        part.unlink(missing_ok=True)
+        for f in (part, part.with_suffix(".webm")):
+            f.unlink(missing_ok=True)
 
 
 def _run(page: str, made_from: dict, name: str, job: ExportJob) -> None:
@@ -317,7 +326,7 @@ def _run(page: str, made_from: dict, name: str, job: ExportJob) -> None:
     try:
         opened = asyncio.run(_draw(page, made_from["values"], part, job, DRAFT, lambda **now: _report(job, **now)))
         said = _id("words", [w.model_dump() for w in opened.words])
-        _keep(part, job.video_id, name, opened, width=WIDTH, height=HEIGHT, live={**made_from, "settings": opened.settings, "words": said})
+        _keep(_drawn(part, opened), job.video_id, name, opened, width=WIDTH, height=HEIGHT, live={**made_from, "settings": opened.settings, "words": said})
         with _lock:
             del _drawing[job.video_id]
     except Exception as exc:
@@ -327,7 +336,8 @@ def _run(page: str, made_from: dict, name: str, job: ExportJob) -> None:
             log.warning("live.failed id=%s err=%s", job.video_id, exc)
             _report(job, status="error", error=_reason(exc)[:600])
     finally:
-        part.unlink(missing_ok=True)
+        for f in (part, part.with_suffix(".webm")):
+            f.unlink(missing_ok=True)
         export_jobs.end(job)
 
 
@@ -377,7 +387,7 @@ async def _draw(
                 frames = max(1, round(opened.duration * opened.fps))
                 opened.duration = frames / opened.fps
                 report(duration=opened.duration, fps=[opened.fps, 1], segments=[s.model_dump() for s in opened.segments()])
-                await _encode(page, opened.fps, frames, errors, out, job, size, lambda pct: report(percent=pct))
+                await _encode(page, opened, frames, errors, _drawn(out, opened), job, size, lambda pct: report(percent=pct))
             except PlaywrightError as exc:
                 # "Failed to fetch" says less than the refusal reported a moment later.
                 await asyncio.sleep(0.1)
@@ -399,26 +409,28 @@ async def _ready(page: Page, errors: list[str]) -> None:
     raise RuntimeError("The page never set window.clip with open() and draw().")
 
 
-async def _photograph(page: Page) -> bytes:
+async def _photograph(page: Page, alpha: bool) -> bytes:
     for _ in range(2):
         try:
-            return await page.screenshot(type="png", animations="disabled")
+            return await page.screenshot(type="png", animations="disabled", omit_background=alpha)
         except PlaywrightError as exc:
             # Happens now and then to the first frame drawn by the graphics card.
             if "Unable to capture screenshot" not in str(exc):
                 raise
-    return await page.screenshot(type="png", animations="disabled")
+    return await page.screenshot(type="png", animations="disabled", omit_background=alpha)
 
 
 async def _encode(
-    page: Page, fps: int, frames: int, errors: list[str], out: Path, job: ExportJob, size: tuple[int, int], on_percent: Callable[[int], None],
+    page: Page, opened: Opened, frames: int, errors: list[str], out: Path, job: ExportJob, size: tuple[int, int], on_percent: Callable[[int], None],
 ) -> None:
+    fps, alpha = opened.fps, opened.alpha
+    codec = clear_args(18 if size == DRAFT else 10) if alpha else h264_args(*size, Fraction(fps))
     # Marked as sRGB, which it is: browsers show video marked as BT.709 lighter than the page was.
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-f", "image2pipe", "-framerate", str(fps), "-i", "pipe:0",
-           "-vf", f"scale={size[0]}:{size[1]}:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=iec61966-2-1",
-           *h264_args(*size, Fraction(fps)), "-g", str(fps),  # a key frame a second, to seek quickly
+           "-vf", f"scale={size[0]}:{size[1]}:out_color_matrix=bt709:out_range=tv,setsar=1,format={'yuva420p' if alpha else 'yuv420p'},setparams=color_primaries=bt709:color_trc=iec61966-2-1",
+           *codec, "-g", str(fps),  # a key frame a second, to seek quickly
            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-color_range", "tv",
-           "-movflags", "+faststart", str(out)]
+           *([] if alpha else ["-movflags", "+faststart"]), str(out)]
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)
         job.track(proc)
@@ -427,7 +439,7 @@ async def _encode(
             for i in range(frames):
                 job.raise_if_cancelled()
                 drawn = await _within(DRAW_TIMEOUT_SEC, f"draw({i / fps:.3f})", page.evaluate(_DRAW, i / fps))
-                shot = base64.b64decode(drawn) if drawn else await _photograph(page)
+                shot = base64.b64decode(drawn) if drawn else await _photograph(page, alpha)
                 if errors:
                     raise RuntimeError(errors[0])
                 proc.stdin.write(shot)

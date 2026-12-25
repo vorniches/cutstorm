@@ -33,7 +33,7 @@ test("a picture stays on its words while the clips are cut", async ({ page }) =>
   let o = await out(page);
   expect(o.clips).toHaveLength(2);
   expect(o.inserts[0].start).toEqual(before.inserts[0].start);
-  expect(o.inserts[0].end).toEqual({ clip: o.clips[1].id, at: before.inserts[0].end.at });
+  expect(o.inserts[0].end).toMatchObject({ clip: o.clips[1].id, at: before.inserts[0].end.at });
   // What comes before it goes: the picture comes earlier, on the same words.
   await seek(page, 5);
   await page.getByTestId("trim-in-here").click();
@@ -57,7 +57,7 @@ test("a picture stays on its words while the clips are cut", async ({ page }) =>
   await page.getByTestId("tool-delete").click();
   o = await out(page);
   expect(o.clips).toHaveLength(1);
-  expect(o.inserts[0].start).toEqual({ clip: o.clips[0].id, at: o.clips[0].in_sec });
+  expect(o.inserts[0].start).toMatchObject({ clip: o.clips[0].id, at: o.clips[0].in_sec });
   await page.getByTestId("undo").click();
   expect((await out(page)).inserts[0].start.at).toBeCloseTo(6);
 });
@@ -107,7 +107,7 @@ test("a new take takes the inserts to the same words", async ({ page }) => {
     },
   });
   await say(0, [0.2, ["It", "was", "half", "second."]]);
-  await say(1, [0.4, ["It", "was", "half", "second."]], [2.2, ["It", "was", "one", "second."]]);
+  await say(1, [0.4, ["It", "was", "half", "second."]], [2.2, ["It", "was", "second."]]);
   const clip = p.outputs[0].clips[0].id;
   const pin = (at: number) => ({ clip, at });
   const media_id = (await (await page.request.post("/api/pictures", { multipart: { file: { name: "p.png", mimeType: "image/png", buffer: (await import("node:fs")).readFileSync(files.picture()) } } })).json()).id;

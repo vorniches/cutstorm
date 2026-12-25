@@ -100,18 +100,30 @@ def find_media_file(video_id: str) -> Path | None:
     return None
 
 
-def final_path(media_id: str) -> Path:
+def final_path(media_id: str, ext: str = "mp4") -> Path:
     """A live page in full size. The file the editor plays is its draft."""
-    return UPLOADS_DIR / f"{media_id}_final.mp4"
+    return UPLOADS_DIR / f"{media_id}_final.{ext}"
+
+
+def _made(path: Callable[[str, str], Path], media_id: str) -> Path | None:
+    # A file with transparency is a webm.
+    return next((p for p in (path(media_id, "mp4"), path(media_id, "webm")) if p.exists()), None)
+
+
+def find_final(media_id: str) -> Path | None:
+    return _made(final_path, media_id)
 
 
 def find_export_file(media_id: str) -> Path | None:
-    final = final_path(media_id)
-    return final if final.exists() else find_media_file(media_id)
+    return find_final(media_id) or find_media_file(media_id)
 
 
-def preview_path(video_id: str) -> Path:
-    return UPLOADS_DIR / f"{video_id}_preview.mp4"
+def preview_path(video_id: str, ext: str = "mp4") -> Path:
+    return UPLOADS_DIR / f"{video_id}_preview.{ext}"
+
+
+def find_preview(video_id: str) -> Path | None:
+    return _made(preview_path, video_id)
 
 
 EXTRA_ID_RE = re.compile(r"^[a-f0-9]{16}$")

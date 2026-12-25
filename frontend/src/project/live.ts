@@ -2,15 +2,18 @@
 import { create } from "zustand";
 import { ApiError, call, getMedia } from "./api";
 import { watchMedia } from "./media";
-import { changeOutput, placePins, redrawnClip, type Moment } from "./ops";
-import { carryPins } from "./pins";
+import { textOf } from "./line";
+import { changeClip, changeInsert, changeOutput, placePins, redrawnClip, type Moment } from "./ops";
+import { carryPins, wordsIn, wordsOf } from "./pins";
 import { set, useEditor } from "./store";
 import { transcriptOf } from "./timeline";
-import type { Clip, Media, Project } from "./types";
+import type { Media, Project } from "./types";
 
 export type Values = Record<string, unknown>;
 export type Redraw = {
-  output: string; clip: string;
+  output: string;
+  /** A clip, or an insert. */
+  clip: string;
   /** The file the clip had when its settings were changed. */
   from: string;
   values: Values;
@@ -64,7 +67,7 @@ function drop(id: string | null): void {
   if (id && !Object.values(useRedraws.getState()).some((r) => r.id === id)) void call(`/api/export/${id}/cancel`, "POST").catch(() => {});
 }
 
-export function changeSetting(output: string, clip: Clip, values: Values): void {
+export function changeSetting(output: string, clip: { id: string; media_id: string }, values: Values): void {
   const key = redrawKey(output, clip.id);
   const before = useRedraws.getState()[key];
   const same = before?.from === clip.media_id ? before : undefined;
@@ -81,6 +84,7 @@ export function forgetChange(key: string): void {
   drop(r?.id ?? null);
 }
 
+const insertOf = (p: Project | null, r: Redraw) => p?.outputs.find((o) => o.id === r.output)?.inserts.find((x) => x.id === r.clip);
 const clipOf = (p: Project | null, r: Redraw) => p?.outputs.find((o) => o.id === r.output)?.clips.find((c) => c.id === r.clip);
 
 /** Ask for the new file, or how far it is, and put it into the clip when it is there. */
@@ -89,7 +93,7 @@ async function draw(key: string): Promise<void> {
   const { project, editedOn } = useEditor.getState();
   if (!r || !project || project.id !== projectId) return;
   if (editedOn) return later(key, 2000);
-  if (clipOf(project, r)?.media_id !== r.from) return forgetChange(key);
+  if ((clipOf(project, r) ?? insertOf(project, r))?.media_id !== r.from) return forgetChange(key);
   let made: Media;
   try {
     // The same values give the same file, so asking twice does no harm.
@@ -137,17 +141,28 @@ function carried(r: Redraw, made: Media): Moment[] | null | Promise<Moment[]> {
   const clip = clipOf(project, r);
   if (!project || !old || !output || !clip || made.live?.words === old.live?.words) return null;
   const next = clipOf(redrawnClip(project, r.output, r.clip, old, made), r)!;
-  return carryPins(output, r.clip, clip, transcriptOf(project, transcripts, r.from), next, made.segments);
+  return carryPins(output, r.clip, clip, transcriptOf(project, transcripts, r.from), next, made.segments, null);
 }
 
 /** One step of undo. */
 function use(r: Redraw, made: Media, moments: Moment[] | null): void {
   const { project, media, transcripts, sourceId } = useEditor.getState();
   const old = media[r.from];
+  const insert = insertOf(project, r);
+  if (project && old && insert?.media_id === r.from) {
+    const in_sec = Math.min(insert.in_sec, Math.max(0, made.duration - 0.1));
+    set({ project: changeOutput(project, r.output, (o) => changeInsert(o, insert.id, { media_id: made.id, in_sec })), media: { ...media, [made.id]: made } });
+    return watchMedia();
+  }
   if (!project || !old || clipOf(project, r)?.media_id !== r.from) return;
   const drawn = redrawnClip(project, r.output, r.clip, old, made);
-  const next = changeOutput(drawn, r.output, () => placePins(
+  const placed = changeOutput(drawn, r.output, () => placePins(
     project.outputs.find((o) => o.id === r.output)!, r.clip, moments, () => drawn.outputs.find((o) => o.id === r.output)!));
+  // The page has said its line anew.
+  const next = changeOutput(placed, r.output, (o) => {
+    const clip = o.clips.find((c) => c.id === r.clip);
+    return clip?.line && made.live?.words !== old.live?.words ? changeClip(o, r.clip, { line: textOf(wordsIn(wordsOf(made.segments), clip)) || null }) : o;
+  });
   // Corrected captions stay when the page says the same words at the same times.
   const words = made.live?.words === old.live?.words ? transcripts[r.from] ?? made.segments : made.segments;
   set({

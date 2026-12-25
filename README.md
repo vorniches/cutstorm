@@ -196,10 +196,14 @@ window.clip = {
   async draw(t) {},
   // Optional: the element that holds the whole picture. Without it the page is photographed.
   canvas: document.querySelector("canvas"),
+  // Optional: what the page does not draw can be seen through.
+  alpha: true,
 };
 ```
 
 The page fills its window, whatever the size: 1280x720 for the draft and in the editor, 1920x1080 for the export. In a project it always counts as 1920x1080.
+
+With `alpha: true` the page must leave its background empty. As a clip it lies on the background colour of the video; as an insert it lies on the clips, in the editor and in the export. The media says so in `alpha`. Uploaded videos with transparency, such as ProRes 4444, work the same way. Safari and iPhones need a copy of their own for it, which only a Mac can make: from a server in Docker they see such files without transparency.
 
 It runs without network, without storage and apart from Cut/Storm: images, fonts and data have to be inside the file.
 
@@ -217,6 +221,8 @@ In Edit, a clip made from a page has a Settings panel with the `settings` of the
 
 Other types can only be set through the API. While the video is paused, the page itself is shown in place of the file, so a change is visible at once. The new draft is made in the background and then takes the place of the old one in that clip, as one step of undo. A clip that showed the whole page follows its new length, a trimmed one keeps its edges. Phones show the file only.
 
+A page used as an insert has the same settings: choose the insert and press "Settings of the page".
+
 `POST /api/media/<id>/live` with `{"values": {"shot": "main"}}` does the same drawing without the page being sent again: the values it does not name stay, and the answer is the new media. `GET /api/media/<id>` has the page's `settings` and `values` in `live`.
 
 Progress and errors are kept until the server restarts; after that an unfinished page answers 404, send it again. A file that no project uses is deleted after a day.
@@ -226,6 +232,12 @@ For a recording that does not exist yet, send its length and words instead of a 
 ### Takes
 
 A clip can have other recordings to choose from. In Edit, the Takes panel looks for the words of the clip in every file of the project and lists each reading it finds; a click puts that reading in the place of the clip and plays it. What follows moves along, the frame and the volume stay.
+
+What is pinned to the clip goes to the same words of the new reading. A word that was heard otherwise is still the same place, and the edges of one take are the edges of the other. Only when a word is missing is the place a guess, marked "check". It remembers where it was in `was`, so going back to the old take puts it there again.
+
+`line` of a clip is what should be said in it, spelled as it should be: `{"id": "c4", "line": "We still don't know who Jia Tan is.", ...}`. Takes are then looked for by this text, and a name that was recognised wrongly gets its spelling in the captions when the take is chosen. Words that were said otherwise stay as they were said. A clip made from a live page has its text from the page. It can be read and changed in the Takes panel under "What should be said".
+
+A recording can be laid where another picture was, so that a face takes the place of an avatar. "Fit this recording to the frame" in the Takes panel shows the other picture through the video; drag and resize until they match. It is kept once for the whole file, in `fit` of its source: `x` and `y` in widths and heights of the picture, `scale` around its middle. A clip or a take can have a `fit` of its own instead. Frames and moves lie on top of it.
 
 In the project file the reading in use is the clip itself, and the others are its `takes`:
 
@@ -239,10 +251,13 @@ Every file named there has to be in the `sources` of the project. Splitting a cl
 `POST /api/match` does the search. It gets words, as `GET /api/media/<id>` has them in `segments`, and moments of the line that should be found in the readings:
 
 ```json
-{"line": [{"start": 0, "end": 0.4, "text": "Half"}], "recording": [], "moments": [0.2]}
+{"line": [{"start": 0, "end": 0.4, "text": "Half"}], "recording": [], "moments": [0.2],
+ "text": "Half a second.", "edges": [0, 2.5], "into": [41.1, 43.9]}
 ```
 
-The answer is a list of readings in the order of the recording: `in_sec`, `out_sec`, `score` (1 when all words are the same) and `moments`, each with `at`, its time in the recording, and `sure`, false when the word at that moment is missing there. Words are matched as one sequence, so a phrase that comes twice in a line is not mixed up.
+The last three may be left out. `text` is what should be said: the search goes by it, and words are compared by their sound too. `edges` are `in_sec` and `out_sec` of the clip as it is now, and `into` those of the take it gets, when it is already chosen: moments at an edge then go to the edge.
+
+The answer is a list of readings in the order of the recording: `in_sec`, `out_sec`, `score` (1 when all words are the same) and `moments`, each with `at`, its time in the recording, and `sure`, false when the word at that moment is missing there. `spelling` lists the words that `text` spells otherwise: `start` and `end` in the recording and the `words` to put there with `PUT /api/media/<id>/transcript`. Words are matched as one sequence, so a phrase that comes twice in a line is not mixed up.
 
 When the text of a recording is known, `POST /api/media/<id>/transcribe` takes it as `text`, with a `language`. It works as described in "Timing a known text".
 

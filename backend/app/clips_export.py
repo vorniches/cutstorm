@@ -29,7 +29,7 @@ from .ffmpeg_graph import audio_mix, to_sdr
 from .inserts import InsertLayer, fit_steps
 from .models import Canvas, Segment
 from .moving import moving_steps
-from .projects import Clip, Effect, Frame, Output, Project, Track
+from .projects import Clip, Effect, Fit, Frame, Output, Project, Track
 from .storage import find_export_file, find_extra_audio
 from .timeline import Placed, Shown
 from .transcribe import ProbeInfo, probe
@@ -73,19 +73,33 @@ def _still_rect(canvas: Canvas, size: tuple[int, int], target: tuple[int, int], 
     return timeline.framed(size, target, "fill" if wide else "fit", x, y, 1)
 
 
-def moving_filter(canvas: Canvas, p: Placed, info: ProbeInfo, target: tuple[int, int]) -> str:
+def fit_filter(fit: Fit | None, size: tuple[int, int], background: str) -> tuple[list[str], tuple[int, int]]:
+    """Filters that leave the part of a picture that stands for the whole of it, and its size."""
+    if fit is None or fit == Fit():
+        return [], size
+    w, h = size
+    left, top, rw, rh = timeline.region(fit)
+    x, y, out_w, out_h = round(left * w), round(top * h), max(2, round(rw * w)), max(2, round(rh * h))
+    # Room for where the picture does not reach. An even number, or the colours would shift.
+    before, above = (max(0, -v + 1) // 2 * 2 for v in (x, y))
+    after, below = (max(0, v + 1) // 2 * 2 for v in (x + out_w - w, y + out_h - h))
+    steps = [f"pad={w + before + after}:{h + above + below}:{before}:{above}:{background}"] if before or above or after or below else []
+    return [*steps, f"crop={out_w}:{out_h}:{x + before}:{y + above}:exact=1"], (out_w, out_h)
+
+
+def moving_filter(canvas: Canvas, p: Placed, info: ProbeInfo, target: tuple[int, int], fit: Fit | None = None) -> str:
     """The same as `clip_filter` for a clip whose frame moves."""
-    size = info.width, info.height
+    background = hex_to_ffmpeg_color(canvas.bg_color)
+    first, size = fit_filter(fit, (info.width, info.height), background)
     at = timeline.camera(p.clip, lambda frame: _still_rect(canvas, size, target, frame))
     rects = [at(p.clip.in_sec + float(n / p.fps)) for n in range(p.frames)]
-    steps = moving_steps(size, rects, target, hex_to_ffmpeg_color(canvas.bg_color))
-    return ",".join([*(to_sdr() if info.hdr else []), *steps, "setsar=1", "format=yuv420p"])
+    steps = moving_steps(size, rects, target, background)
+    return ",".join([*(to_sdr() if info.hdr else []), *first, *steps, "setsar=1", "format=yuv420p"])
 
 
-def clip_filter(canvas: Canvas, clip: Clip, info: ProbeInfo, target: tuple[int, int]) -> str:
+def clip_filter(canvas: Canvas, clip: Clip, info: ProbeInfo, target: tuple[int, int], fit: Fit | None = None) -> str:
     """Filters that bring the source picture of a clip into the output frame."""
-    steps: list[str] = []
-    w, h = info.width, info.height
+    steps, (w, h) = fit_filter(fit, (info.width, info.height), hex_to_ffmpeg_color(canvas.bg_color))
     if clip.frame is None and canvas.mode == "custom":
         c = canvas.custom
         cw, ch = max(2, round(w * c.w_pct / 100)), max(2, round(h * c.h_pct / 100))
@@ -109,7 +123,9 @@ class PictureFeed:
     def __init__(
         self, placed: list[Placed], media: dict[str, tuple[Path, ProbeInfo]], canvas: Canvas,
         target: tuple[int, int], job: ExportJob, on_frames: Callable[[int], None], layer: InsertLayer,
+        fit_of: Callable[[Clip], Fit | None],
     ) -> None:
+        self.fit_of = fit_of
         self.layer = layer
         self.placed, self.media, self.canvas, self.target = placed, media, canvas, target
         self.job, self.on_frames = job, on_frames
@@ -148,9 +164,13 @@ class PictureFeed:
             cmd += ["-f", "lavfi", "-i", f"color=c={hex_to_ffmpeg_color(self.canvas.bg_color)}:s={w}x{h}:r={p.fps}"]
             chain = "format=yuv420p"
         else:
-            cmd += ["-ss", f"{p.clip.in_sec:.6f}", "-i", str(path), "-map", "0:v:0"]
-            fitted = moving_filter(self.canvas, p, info, self.target) if p.clip.moves else clip_filter(self.canvas, p.clip, info, self.target)
+            cmd += [*info.reader, "-ss", f"{p.clip.in_sec:.6f}", "-i", str(path), "-map", "0:v:0"]
+            fitted = (moving_filter(self.canvas, p, info, self.target, self.fit_of(p.clip)) if p.clip.moves
+                      else clip_filter(self.canvas, p.clip, info, self.target, self.fit_of(p.clip)))
             chain = f"fps={p.fps}:start_time=0,{fitted}"
+            if info.alpha:
+                under = f"color=c={hex_to_ffmpeg_color(self.canvas.bg_color)}:s={info.width}x{info.height}:r={p.fps}"
+                chain = f"fps={p.fps}:start_time=0,setpts=N[own];{under}[under];[under][own]overlay=shortest=1:format=gbrp,{fitted}"
         return [*cmd, "-vf", chain, "-frames:v", str(p.frames), "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
 
     def _clip(self, p: Placed, pipe) -> None:
@@ -342,7 +362,7 @@ def render(
         sound = build_sound(placed, project, output, media, Path(tmp), job, shown, effects)
         report = (lambda n: None) if overlay else (lambda n: on_progress(min(99, n * 100 // frames)))
         layer = InsertLayer(shown, media, canvas.bg_color, target, fps, job)
-        feed = PictureFeed(placed, media, canvas, target, job, report, layer)
+        feed = PictureFeed(placed, media, canvas, target, job, report, layer, project.fit_of)
         cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error",
                "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{target[0]}x{target[1]}",
                "-framerate", str(fps), "-i", f"pipe:{feed.read_fd}"]

@@ -1,7 +1,7 @@
 /** The same as backend/app/timeline.py, for the preview. Both are tested against
  * backend/tests/cases/timeline_cases.json. */
 import type { CanvasConfig, Segment, Word } from "../captions/types";
-import type { Clip, Effect, Frame, Insert, Media, Move, Output, Pin, Project } from "./types";
+import type { Clip, Effect, Fit, Frame, Insert, Media, Move, Output, Pin, Project, Source } from "./types";
 
 export type Fps = [number, number];
 export type Placed = { clip: Clip; firstFrame: number; frames: number; start: number; end: number };
@@ -72,6 +72,13 @@ export function framed(
   const w = sw * scale;
   const h = sh * scale;
   return [(tw - w) * (w > tw ? x / 100 : 0.5), (th - h) * (h > th ? y / 100 : 0.5), w, h];
+}
+
+/** The part of a picture that stands for the whole of it, all 0..1. It goes past the picture where that was moved
+ * away from an edge. */
+export function region(fit: Fit): Rect {
+  const k = 1 / fit.scale;
+  return [0.5 - (0.5 + fit.x) * k, 0.5 - (0.5 + fit.y) * k, k, k];
 }
 
 /** An insert on the timeline of the output. `before` and `after` are the frames of its motions, outside of `frames`;
@@ -330,10 +337,23 @@ export function outputCaptions(
   return (project.track_segments[output.captions.track] ?? []).map((s, index) => ({ ...s, clip: "", index }));
 }
 
+export const fitOf = (sources: Source[], clip: Clip): Fit | null => clip.fit ?? sources.find((s) => s.media_id === clip.media_id)?.fit ?? null;
+
+/** Where a fitted picture lies when what stands for the whole of it lies at `rect`. */
+export function fitted(rect: Rect, fit: Fit): Rect {
+  const [x, y, w, h] = region(fit);
+  return [rect[0] - (x / w) * rect[2], rect[1] - (y / h) * rect[3], rect[2] / w, rect[3] / h];
+}
+
 /** Where the picture of a clip lies at a time of its source, and where it lies at rest. */
-export function pictureAt(canvas: CanvasConfig, clip: Clip, media: Media, target: [number, number], t: number): Picture & { rest: Rect } {
+export function pictureAt(
+  canvas: CanvasConfig, clip: Clip, media: Media, target: [number, number], t: number, fit: Fit | null = null,
+): Picture & { rest: Rect } {
   const still = pictureOf(canvas, clip, media, target);
-  if (!clip.moves.length) return { ...still, rest: still.rect };
-  const rect = camera(clip, (frame) => pictureOf(canvas, { ...clip, frame }, media, target).rect)(t);
-  return { rect, clip: null, rest: still.rect };
+  const now: Picture = clip.moves.length
+    ? { rect: camera(clip, (frame) => pictureOf(canvas, { ...clip, frame }, media, target).rect)(t), clip: null } : still;
+  if (!fit) return { ...now, rest: still.rect };
+  const [x, y, w, h] = region(fit);
+  const [cx, cy, cw, ch] = now.clip ?? [0, 0, 100, 100];
+  return { rect: fitted(now.rect, fit), rest: fitted(still.rect, fit), clip: [x * 100 + cx * w, y * 100 + cy * h, cw * w, ch * h] };
 }

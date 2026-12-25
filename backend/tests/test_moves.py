@@ -136,3 +136,35 @@ def test_the_old_form_does_not_lose_the_moves(client, data):
     stored = projects.load(PROJECT)
     assert stored.outputs[0].clips[0].moves[0].frame.zoom == 2
     assert projects.to_state(stored) is None
+
+
+def fitted(point: tuple[float, float], fit: dict) -> tuple[float, float]:
+    """Where a pixel of a 640x360 picture goes."""
+    return tuple(((v + 0.5) / size - 0.5) * fit["scale"] * size + (0.5 + fit[k]) * size - 0.5 for v, size, k in zip(point, (640, 360), "xy"))
+
+
+@pytest.mark.parametrize("fit", [{"x": 0.1, "y": -0.05, "scale": 1.25}, {"x": -0.2, "y": 0.1, "scale": 0.8}, {"x": 0.13, "y": 0.07, "scale": 1}])
+def test_a_recording_is_fitted_to_the_frame(client, data, fit):
+    a = media(data, "a" * 16, *DOT)
+    done = export(client, project([
+        {"id": f"{1:016x}", "canvas": {"preset": "source"}, "clips": [clip(a, 0, 0.5)]},
+        {"id": f"{2:016x}", "canvas": {"preset": "source"}, "clips": [{**clip(a, 0, 0.5), "moves": [move(0.1, 0.2, 1.5, 30, 40)]}]},
+        # Its own fit goes before the one of the file.
+        {"id": f"{3:016x}", "canvas": {"preset": "source"}, "clips": [{**clip(a, 0, 0.5), "fit": {"x": 0, "y": 0, "scale": 1}}]},
+    ], sources=[{"media_id": a, "fit": fit}]))
+    assert all(d["state"] == "done" for d in done.values()), done
+    still, moving, own = (pictures(storage.output_path(f"{n:016x}")) for n in (1, 2, 3))
+    x, y = fitted((213, 120), fit)
+    assert centre(still[3]) == pytest.approx((x, y), abs=1)
+    assert centre(moving[0]) == pytest.approx((x, y), abs=1)
+    # The frame of the move lies over it.
+    assert centre(moving[12]) == pytest.approx(((x + 0.5) * 1.5 - 0.3 * 320 - 0.5, (y + 0.5) * 1.5 - 0.4 * 180 - 0.5), abs=1.5)
+    assert centre(own[3]) == pytest.approx((213, 120), abs=0.5)
+
+
+def test_a_fit_is_no_project_of_the_old_kind(client, data):
+    a = media(data, "a" * 16, *DOT)
+    body = project([{"id": OUT1, "clips": [clip(a, 0, 1)]}], id=a, sources=[{"media_id": a, "fit": {"x": 0.1}}])
+    assert projects.to_state(projects.Project.model_validate(body)) is None
+    body["sources"][0].pop("fit")
+    assert projects.to_state(projects.Project.model_validate(body)) is not None

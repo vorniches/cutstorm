@@ -43,10 +43,17 @@ export const speechOf = (id: string, body: {
   in_sec: number; out_sec: number; segments: Segment[]; threshold_sec: number; padding_sec: number;
 }) => call<{ keep: [number, number][] }>(`/api/media/${id}/speech`, "POST", body).then((r) => r.keep);
 
-export type Reading = { in_sec: number; out_sec: number; score: number; moments: { at: number; sure: boolean }[] };
+export type Reading = { in_sec: number; out_sec: number; score: number; moments: { at: number; sure: boolean }[];
+  /** Words that the text spells otherwise: when they were heard, and what to write there. */
+  spelling: { start: number; end: number; words: Word[] }[];
+};
 /** Where a line is said in a recording: every reading of it, and where moments of the line are there. */
-export const findReadings = (line: Word[], recording: Word[], moments: number[] = []) =>
-  call<Reading[]>("/api/match", "POST", { line, recording, moments });
+export const findReadings = (line: Word[], recording: Word[], moments: number[] = [], more: {
+  /** What the line should say. */
+  text?: string | null;
+  /** The edges of the line, and the ones chosen in the recording. */
+  edges?: [number, number]; into?: [number, number];
+} = {}) => call<Reading[]>("/api/match", "POST", { line, recording, moments, ...more });
 /** How a sound recorded apart from a video lies against it. */
 export const findOffset = (id: string, track: string) => call<{ offset: number; sure: boolean }>(`/api/media/${id}/microphone`, "POST", { track });
 

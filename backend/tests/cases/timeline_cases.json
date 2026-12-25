@@ -120,6 +120,13 @@
        {"id": "s", "track_id": "dddddddddddddddd", "at": {"clip": "a2", "at": 2.25}, "lead": 0}],
      "starts": [["s", 1.25]]}
   ],
+  "region": [
+    {"name": "as it is", "fit": {"x": 0, "y": 0, "scale": 1}, "size": [1920, 1080], "rect": [0, 0, 1920, 1080], "real": [0, 0, 1920, 1080], "seen": [0, 0, 1, 1]},
+    {"name": "twice as large, to the right", "fit": {"x": 0.25, "y": 0, "scale": 2}, "size": [1920, 1080], "rect": [0, 0, 1920, 1080],
+     "real": [-480, -540, 3840, 2160], "seen": [0.125, 0.25, 0.5, 0.5]},
+    {"name": "smaller and lower, in a zoomed frame", "fit": {"x": 0, "y": 0.1, "scale": 0.5}, "size": [1920, 1080], "rect": [-100, 0, 2000, 1000],
+     "real": [400, 350, 1000, 500], "seen": [-0.5, -0.7, 2, 2]}
+  ],
   "laid": [
     {"name": "a page fits into a wide frame", "args": [[1000, 2000], [1920, 1080], "fit", 50, 50, 1], "rect": [690, 0, 540, 1080]},
     {"name": "fills it, seen from the top", "args": [[1000, 2000], [1920, 1080], "fill", 50, 0, 1], "rect": [0, 0, 1920, 3840]},

@@ -145,3 +145,53 @@ test("a new line takes the inserts of the clip to the same words", async ({ page
   await drawn(page);
   expect((await saved(page)).outputs[0].inserts[0]).toMatchObject({ start: { clip: "a", at: 0.8 }, end: { clip: "a", at: 1.1 }, check: false });
 });
+
+test("a page over the video has settings, and can be seen through", async ({ page }) => {
+  await page.goto("/");
+  const media = async (id: string) => (await page.request.get(`/api/media/${id}`)).json();
+  const clear = PAGE.replace("  canvas,", "  canvas, alpha: true,").replace("g.fillRect(0, 0, canvas.width, canvas.height)", "g.clearRect(0, 0, canvas.width, canvas.height); g.fillRect(0, 0, canvas.width / 2, canvas.height)");
+  const send = async (name: string, html: string, values = {}) => {
+    const { id } = await (await page.request.post("/api/live", { data: { name, page: html, values } })).json();
+    await expect.poll(async () => (await media(id)).status, { timeout: 40_000 }).toBe("done");
+    return id as string;
+  };
+  const [under, over] = [await send("under", PAGE, { colour: "blue" }), await send("over", clear)];
+  const [id, output] = [newId(), newId()];
+  const r = await page.request.put(`/api/projects/${id}`, { data: { base_revision: 0, project: {
+    id, name: "clear", sources: [{ media_id: under }],
+    outputs: [{ id: output, clips: [{ id: "a", media_id: under, in_sec: 0, out_sec: 2 }], canvas: { preset: "16:9" }, watermark: false,
+      inserts: [{ id: "i", media_id: over, start: { clip: "a", at: 0 }, end: { clip: "a", at: 2 }, backdrop: false }] }],
+  } } });
+  expect(r.ok()).toBe(true);
+  await page.goto(`/?project=${id}&view=edit`);
+  const colours = async () => {
+    const { x, y, width, height } = (await page.locator(".stage").boundingBox())!;
+    const shot = await page.screenshot({ clip: { x, y, width, height } });
+    return page.evaluate(async (data) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${data}`;
+      await img.decode();
+      const c = Object.assign(document.createElement("canvas"), { width: img.width, height: img.height });
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      return [0.2, 0.8].map((at) => {
+        const [red, green, blue] = g.getImageData(img.width * at, img.height * 0.3, 1, 1).data;
+        return red > 180 && green < 90 && blue < 90 ? "red" : blue > 180 && red < 90 && green < 90 ? "blue" : green > 180 && red < 90 && blue < 90 ? "lime" : `${red} ${green} ${blue}`;
+      });
+    }, shot.toString("base64"));
+  };
+  await expect.poll(colours, { timeout: 30_000 }).toEqual(["red", "blue"]);
+  await page.getByTestId("insert-bar").first().click();
+  await panel(page, "inserts");
+  await page.getByTestId("insert-settings").click();
+  await expect(page.getByTestId("panel")).toHaveAttribute("data-panel", "settings");
+  await page.getByTestId("setting-colour-lime").click();
+  await drawn(page);
+  await expect.poll(colours, { timeout: 30_000 }).toEqual(["lime", "blue"]);
+  const o = (await saved(page)).outputs[0];
+  expect(o.clips[0].media_id).toBe(under);
+  expect(o.inserts[0].media_id).not.toBe(over);
+  expect((await media(o.inserts[0].media_id)).live.values).toEqual({ colour: "lime" });
+  await page.getByTestId("undo").click();
+  expect((await saved(page)).outputs[0].inserts[0].media_id).toBe(over);
+});

@@ -41,7 +41,7 @@ class SaveProject(BaseModel):
 
 def _measured(media_id: str, path: Path) -> dict:
     info = probe(path)
-    found = {"fps": [info.fps.numerator, info.fps.denominator] if info.fps else None, "has_audio": info.has_audio}
+    found = {"fps": [info.fps.numerator, info.fps.denominator] if info.fps else None, "has_audio": info.has_audio, "alpha": info.alpha}
     edit_meta(media_id, lambda d: d.update(probe=found))
     return found
 
@@ -58,6 +58,7 @@ def media_info(media_id: str) -> dict | None:
         "light": light.light_path(media_id).exists(),
         "live": data.get("live"),
         "picture": bool(data.get("picture")),
+        "alpha": False,
         **(data.get("probe") or _measured(media_id, path)),
         **{k: data.get(k) for k in ("duration", "width", "height", "language", "status", "percent", "error")},
         "segments": data.get("segments") or [],
@@ -308,12 +309,17 @@ class Match(BaseModel):
     line: list[Word]
     recording: list[Word]
     moments: list[float] = Field(default_factory=list)
+    # What the line should say.
+    text: str | None = Field(default=None, max_length=20000)
+    # The edges of the line, and the ones chosen in the recording. They go to each other.
+    edges: tuple[float, float] | None = None
+    into: tuple[float, float] | None = None
 
 
 @router.post("/api/match")
 def post_match(req: Match) -> list[dict]:
     """Every reading of the line in the recording, in order."""
-    return takes.match(req.line, req.recording, req.moments)
+    return takes.match(req.line, req.recording, req.moments, req.text, req.edges, req.into)
 
 
 class Microphone(BaseModel):
@@ -390,8 +396,9 @@ def _signature(project: Project, output: Output) -> str:
     """Changes when a new export of the output would look or sound different."""
     used = {c.media_id for c in output.clips}
     words = [[s.model_dump() for s in _transcripts(project)(m)] for m in sorted(used)] if output.captions.enabled else []
-    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes": True, "moves": {"__all__": {"check"}}}},
-                                      "inserts": {"__all__": {"check", "name"}}, "effects": {"__all__": {"check", "name"}}})
+    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes": True, "line": True, "moves": {"__all__": {"check", "was"}}}},
+                                      "inserts": {"__all__": {"check": True, "name": True, "start": {"was"}, "end": {"was"}}},
+                                      "effects": {"__all__": {"check": True, "name": True, "at": {"was"}}}})
     data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
     data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -413,7 +420,7 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
     if len(clips) != 1 or output.inserts or output.effects:
         return None
     clip, source = clips[0], project.source(clips[0].media_id)
-    if clip.frame is not None or clip.moves or clip.volume != 1.0 or not source.plain_sound(clip.in_sec):
+    if clip.frame is not None or clip.moves or clip.volume != 1.0 or project.fit_of(clip) or not source.plain_sound(clip.in_sec):
         return None
     captions = output.captions
     own = captions.track == "clips"
@@ -456,10 +463,11 @@ def _render(project: Project, output: Output, fmt: str, quality: str, render_url
             live.finish(m, job, lambda pct, i=i: on_progress(drawing * (i * 100 + pct) // (100 * len(drafts)), "drawing live clips"))
         job.raise_if_cancelled()
         request = one_file_request(project, output)
-        if request is not None:
-            media = storage.find_export_file(request.video_id)
-            if media is None:
-                raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
+        media = storage.find_export_file(request.video_id) if request else None
+        if request is not None and media is None:
+            raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
+        # What can be seen through needs the background laid under it.
+        if request is not None and not probe(media).alpha:
             render_plan(plan_export(request, media), request, part, render_url, on_progress, job)
         elif output.loop:
             raise ValueError("Loop works with a single clip that has no moves and nothing over it. Turn it off, or leave one clip.")

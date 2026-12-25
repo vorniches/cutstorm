@@ -169,3 +169,15 @@ def test_a_project_with_inserts_has_no_one_file_form(client, data):
     assert projects.to_state(projects.Project.model_validate(body)) is not None
     body["outputs"][0]["inserts"] = [insert("f" * 16, ("a0", 0), "next")]
     assert projects.to_state(projects.Project.model_validate(json.loads(json.dumps(body)))) is None
+
+
+def test_marks_for_the_editor_do_not_make_an_export_old(client, data, tmp_path):
+    a = media(data, "a" * 16, *colour("red"))
+    body = project([{"id": OUT1, "clips": [clip(a, 0, 1)], "inserts": [insert(picture(client, tmp_path, *flat("blue:s=20x20"))["id"], ("a0", 0.2), ("a0", 0.6))]}])
+    export(client, body)
+    stale = lambda: client.get(f"/api/exports?project_id={body['id']}").json()[0]["stale"]
+    i = body["outputs"][0]["inserts"][0]
+    i["check"], i["start"]["was"], i["end"]["was"] = True, {"media_id": a, "at": 1}, {"media_id": a, "at": 2}
+    body["outputs"][0]["clips"][0]["line"] = "Words."
+    assert save(client, body, 1).status_code == 200
+    assert not stale()

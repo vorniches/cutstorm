@@ -9,7 +9,7 @@ import pytest
 
 from app import timeline
 from app.models import Segment
-from app.projects import Clip, Effect, Frame, Insert
+from app.projects import Clip, Effect, Fit, Frame, Insert
 
 CASES = json.loads((Path(__file__).parent / "cases" / "timeline_cases.json").read_text())
 
@@ -40,6 +40,11 @@ def test_captions(case):
 def test_framed(case):
     src, target, *rest = case["args"]
     assert timeline.framed(tuple(src), tuple(target), *rest) == pytest.approx(case["rect"], abs=0.01)
+
+
+@pytest.mark.parametrize("case", CASES["region"], ids=lambda c: c["name"])
+def test_region(case):
+    assert timeline.region(Fit(**case["fit"])) == pytest.approx(case["seen"])
 
 
 @pytest.mark.parametrize("case", CASES["laid"], ids=lambda c: c["name"])

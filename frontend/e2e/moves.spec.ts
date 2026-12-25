@@ -100,7 +100,7 @@ test("a move goes to the same word of another take", async ({ page }) => {
     return page.request.put(`/api/media/${p.sources[i].media_id}/transcript`, { data: { segments: [{ start: at, end: words[3].end, text: said.join(" "), words }] } });
   };
   await say(0, 0.2, ["It", "was", "half", "second."]);
-  await say(1, 2.2, ["It", "was", "one", "second."]);
+  await say(1, 2.2, ["It", "was", "second.", "Yes."]);
   const [a] = p.outputs[0].clips;
   const move = (id: string, at: number, zoom: number) => ({ id, at, duration: 0.3, curve: "smooth", check: false, frame: { mode: "fit", x: 50, y: 50, zoom } });
   p.outputs[0].clips = [{ ...a, in_sec: 0.15, out_sec: 1.8, moves: [move("early", 0, 1.5), move("same", 0.6, 2), move("gone", 1, 3)] }];

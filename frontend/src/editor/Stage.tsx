@@ -11,6 +11,7 @@ import type { Clip, Media, Output } from "../project/types";
 import { chosenFrame, seekArrival } from "./actions";
 import { follow } from "./follow";
 import { InsertLayer, InsertMover, useLayer } from "./Inserts";
+import { FitLayer } from "./Fit";
 import { LiveFrame } from "./Live";
 import { Watermark } from "./Watermark";
 import { clock, Icon } from "./ui";
@@ -86,6 +87,7 @@ export function Stage() {
         {!cutting && !cropping && <InsertLayer shown={inserts} target={[tw, th]} background={canvas.bg_color} />}
         <div className="touch" onClick={() => player.toggle()} data-testid="stage-touch" />
         {!cutting && panel === "frame" && !cropping && output && <Mover output={output} target={[tw, th]} scale={scale} />}
+        {!cutting && panel === "fit" && <FitLayer canvas={canvas} target={[tw, th]} scale={scale} />}
         {!cutting && panel === "inserts" && <InsertMover shown={inserts} target={[tw, th]} scale={scale} />}
         {cropping && <Cropper crop={output!.canvas.custom} />}
         {!cropping && !cutting && output && (

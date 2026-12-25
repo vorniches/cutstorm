@@ -1,7 +1,7 @@
 /** Edits of a project: each takes one and returns a changed copy. */
 import type { AspectPreset, CanvasConfig, Segment, Style, Word } from "../captions/types";
 import { lengthOf, moveAt, movesOf } from "./timeline";
-import { newId, type Captions, type Clip, type Effect, type Frame, type Insert, type Look, type Media, type Move, type Output, type Pin, type Project, type Take, type Track } from "./types";
+import { newId, type Captions, type Clip, type Effect, type Fit, type Frame, type Insert, type Look, type Media, type Move, type Output, type Pin, type Project, type Take, type Track, type Was } from "./types";
 
 export const MIN_CLIP = 0.1;
 
@@ -128,12 +128,15 @@ export function changeClip(o: Output, id: string, patch: Partial<Clip>): Output 
 }
 
 /** The other takes are of the whole line, so its parts go without them: Takes finds them again by the words. */
-export function split(o: Output, id: string, at: number): Output {
+export function split(o: Output, id: string, at: number, lines: [string, string] | null = null): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   const c = o.clips[i];
   if (!c || at < c.in_sec + MIN_CLIP || at > c.out_sec - MIN_CLIP) return o;
   const moves = fixedMoves(c);
-  return intoParts(o, i, [{ ...c, out_sec: at, moves, takes: [] }, { ...c, id: newId(), in_sec: at, moves: moves.map(again), takes: [] }]);
+  return intoParts(o, i, [
+    { ...c, out_sec: at, moves, takes: [], line: lines?.[0] || null },
+    { ...c, id: newId(), in_sec: at, moves: moves.map(again), takes: [], line: lines?.[1] || null },
+  ]);
 }
 
 export function trim(o: Output, id: string, edge: "in" | "out", at: number, duration: number): Output {
@@ -183,11 +186,11 @@ export function moveClip(o: Output, id: string, to: number): Output {
 }
 
 /** Put the given parts of a clip in its place. */
-export function keepParts(o: Output, id: string, parts: [number, number][]): Output {
+export function keepParts(o: Output, id: string, parts: [number, number][], lines: string[] | null = null): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   if (i < 0 || !parts.length) return o;
   const moves = parts.length > 1 ? fixedMoves(o.clips[i]) : o.clips[i].moves;
-  const made = parts.map(([a, b], n) => ({ ...o.clips[i], id: n === 0 ? id : newId(), in_sec: a, out_sec: b, moves: n === 0 ? moves : moves.map(again), takes: parts.length > 1 ? [] : o.clips[i].takes }));
+  const made = parts.map(([a, b], n) => ({ ...o.clips[i], id: n === 0 ? id : newId(), in_sec: a, out_sec: b, moves: n === 0 ? moves : moves.map(again), takes: parts.length > 1 ? [] : o.clips[i].takes, line: parts.length > 1 ? lines?.[n] || null : o.clips[i].line }));
   return intoParts(o, i, made);
 }
 
@@ -218,7 +221,7 @@ export function shiftMove(o: Output, clip: Clip, m: Move, at: number): Output {
   const by = at - m.at;
   const ends = [m.at, m.at + lengthOf(clip, m)];
   return {
-    ...changeMove(o, m.id, { at }),
+    ...changeMove(o, m.id, { at, was: null }),
     effects: o.effects.map((e) => (e.at.clip === clip.id && ends.some((t) => Math.abs(t - e.at.at) < 1e-3) ? { ...e, at: { ...e.at, at: e.at.at + by } } : e)),
   };
 }
@@ -227,6 +230,13 @@ export function shiftMove(o: Output, clip: Clip, m: Move, at: number): Output {
 export function changeFrame(o: Output, clip: Clip, t: number, frame: Frame | null): Output {
   const m = moveAt(clip, t);
   return m && frame ? changeMove(o, m.id, { frame }) : changeClip(o, clip.id, { frame });
+}
+
+/** Fit a recording to the frame: everything cut from it, or one clip when that has a fit of its own. */
+export function changeFit(p: Project, output: string, clip: Clip, fit: Fit | null): Project {
+  const set = fit && (fit.x || fit.y || fit.scale !== 1) ? fit : null;
+  if (clip.fit) return changeOutput(p, output, (o) => changeClip(o, clip.id, { fit }));
+  return { ...p, sources: p.sources.map((s) => (s.media_id === clip.media_id ? { ...s, fit: set } : s)) };
 }
 
 // ---------- what is pinned to the clips ----------
@@ -269,16 +279,20 @@ const movesIn = (o: Output, clip: string): Move[] => {
 };
 
 /** The pinned moments of a clip and its moves, in the order `placePins` takes them back. */
-export function pinsOf(o: Output, clip: string): number[] {
-  const out: number[] = [];
+export function pinsOf(o: Output, clip: string): { at: number; was?: Was | null }[] {
+  const out: { at: number; was?: Was | null }[] = [];
   changePins(o, (p) => {
-    if (p.clip === clip) out.push(p.at);
+    if (p.clip === clip) out.push(p);
     return p;
   });
-  return [...out, ...movesIn(o, clip).map((m) => m.at)];
+  return [...out, ...movesIn(o, clip)];
 }
 
-export type Moment = { at: number; sure: boolean };
+/** `was` is set when the place is a guess. */
+export type Moment = { at: number; was: Was | null };
+/** Somebody should look at it: a place of it is a guess, or was one before that was written down. */
+const toCheck = (x: { check: boolean }, before: (Was | null | undefined)[], after: (Was | null | undefined)[]) =>
+  after.some(Boolean) || (x.check && !before.some(Boolean));
 
 /** Put another recording into a clip, and what is pinned to the clip where that recording has it.
  * Null: everything stays where it is. */
@@ -287,25 +301,38 @@ export function placePins(o: Output, clip: string, moments: Moment[] | null, cha
   const moves = movesIn(o, clip);
   const was = o.clips.find((c) => c.id === clip)!;
   let n = 0;
-  const unsure = new Set<Pin>();
   const next = changePins(change(o), (p) => {
     const m = p.clip === clip ? moments[n++] : undefined;
     if (!m) return p;
-    const made = { ...p, at: m.at };
-    if (!m.sure) unsure.add(made);
-    return made;
+    return { ...p, at: m.at, was: m.was };
   });
   const moved = moves.map((x) => {
     const m = moments[n++];
-    return m ? { ...x, at: m.at, check: x.check || !m.sure } : x;
+    return m ? { ...x, at: m.at, was: m.was, check: toCheck(x, [x.was], [m.was]) } : x;
   });
   return {
     ...next,
     clips: next.clips.map((c) => (c.id === clip ? { ...c, frame: onlySeen(was).frame, moves: moved } : c)),
-    inserts: next.inserts.map((x) => (unsure.has(x.start) || (isPin(x.end) && unsure.has(x.end)) ? { ...x, check: true } : x)),
-    effects: next.effects.map((e) => (unsure.has(e.at) ? { ...e, check: true } : e)),
+    inserts: next.inserts.map((x, i) => {
+      const guesses = (y: Insert) => [y.start.was, isPin(y.end) ? y.end.was : null];
+      const check = toCheck(x, guesses(o.inserts[i]), guesses(x));
+      return check === x.check ? x : { ...x, check };
+    }),
+    effects: next.effects.map((e, i) => {
+      const check = toCheck(e, [o.effects[i].at.was], [e.at.was]);
+      return check === e.check ? e : { ...e, check };
+    }),
   };
 }
+
+const settled = (p: Pin): Pin => ({ ...p, was: null });
+/** Somebody has looked, and the places are right. */
+export const confirmPlace = (o: Output, id: string): Output => ({
+  ...o,
+  clips: o.clips.map((c) => (c.moves.some((m) => m.id === id) ? { ...c, moves: c.moves.map((m) => (m.id === id ? { ...m, check: false, was: null } : m)) } : c)),
+  inserts: o.inserts.map((x) => (x.id === id ? { ...x, check: false, start: settled(x.start), end: isPin(x.end) ? settled(x.end) : x.end } : x)),
+  effects: o.effects.map((e) => (e.id === id ? { ...e, check: false, at: settled(e.at) } : e)),
+});
 
 export const changeInsert = (o: Output, id: string, patch: Partial<Insert>): Output =>
   ({ ...o, inserts: o.inserts.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
@@ -327,8 +354,8 @@ export function sameTake(a: Take, b: Take): boolean {
 
 /** Put another recording in the place of a clip. The others are kept, and so are the frame and the volume. */
 export function chooseTake(o: Output, id: string, take: Take, others: Take[]): Output {
-  const { media_id, in_sec, out_sec } = take;
-  return changeClip(o, id, { media_id, in_sec, out_sec, takes: others.map((t) => ({ media_id: t.media_id, in_sec: t.in_sec, out_sec: t.out_sec })) });
+  const bare = ({ media_id, in_sec, out_sec, fit }: Take): Take => ({ media_id, in_sec, out_sec, fit: fit ?? null });
+  return changeClip(o, id, { ...bare(take), takes: others.map(bare) });
 }
 
 /** Put a newly drawn file in the place of the old one. A clip that showed all of it still does,

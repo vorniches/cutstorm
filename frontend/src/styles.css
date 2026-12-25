@@ -172,7 +172,10 @@ div.hint span { flex: 1; }
 .picture, .touch, .mover { position: absolute; inset: 0; }
 .picture video { position: absolute; max-width: none; object-fit: fill; }
 .live { position: absolute; transform-origin: 0 0; pointer-events: none; }
-.live iframe { width: 100%; height: 100%; border: 0; display: block; }
+.live iframe { width: 100%; height: 100%; border: 0; display: block; color-scheme: light; }
+/* The file must not shine through a page that can be seen through. */
+.stage:has(> .live.clear iframe[data-shown="true"]) > .picture:first-child, .inserts > div:has(> .live.clear iframe[data-shown="true"]) > video { opacity: 0 !important; }
+.picture.ghost { pointer-events: none; }
 .mover { cursor: move; touch-action: none; }
 .inserts, .inserts > div, .insert-back { position: absolute; inset: 0; pointer-events: none; }
 .inserts img, .inserts video { position: absolute; max-width: none; object-fit: fill; }

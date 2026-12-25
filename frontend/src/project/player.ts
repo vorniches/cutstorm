@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import { mediaUrl } from "./media";
 import { boxAt } from "./box";
-import { clipAt, continues, durationOf, pictureAt, sourceTime, targetSize, type Placed } from "./timeline";
+import { clipAt, continues, durationOf, fitOf, pictureAt, sourceTime, targetSize, type Placed } from "./timeline";
 import type { CanvasConfig } from "../captions/types";
 import type { Effect, Media, Source, Track } from "./types";
 
@@ -218,7 +218,7 @@ class Player {
     if (m.is_audio_only) return;
     const first = this.plan!.placed[0];
     const target = targetSize(this.plan!.canvas, this.plan!.media[first.clip.media_id] ?? undefined);
-    const { rect, rest, clip } = pictureAt(this.plan!.canvas, p.clip, m, target, this.now);
+    const { rect, rest, clip } = pictureAt(this.plan!.canvas, p.clip, m, target, this.now, fitOf(this.plan!.sources, p.clip));
     Object.assign(deck.el.style, {
       ...boxAt(rest, rect, target),
       clipPath: clip ? `inset(${clip[1]}% ${100 - clip[0] - clip[2]}% ${100 - clip[1] - clip[3]}% ${clip[0]}%)` : "none",

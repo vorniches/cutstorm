@@ -10,6 +10,7 @@ import { Exports } from "./Exports";
 import { Help, useKeys } from "./Keys";
 import { CaptionsPanel, closePanel, FramePanel, PausesPanel, SoundPanel } from "./Panels";
 import { InsertsPanel } from "./Inserts";
+import { FitPanel } from "./Fit";
 import { SettingsPanel } from "./Live";
 import { Stage, Transport, usePlaced } from "./Stage";
 import { CutStrip, EditStrip, EditTools, MarkButton, OutputList, SourceTabs, Tiles, Uploads, useMarking } from "./Views";
@@ -17,7 +18,7 @@ import { TakesPanel } from "./Takes";
 import { EditWords, PickWords } from "./Words";
 import { Choice, Icon, useWide } from "./ui";
 
-const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", inserts: "Inserts", settings: "Settings", pauses: "Pauses" };
+const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", inserts: "Inserts", settings: "Settings", pauses: "Pauses", fit: "Fit to the frame" };
 const VIEWS = [["cut", "Cut"], ["join", "Join"], ["edit", "Edit"]] as const;
 const VIEW_ICONS = { cut: "cut", join: "join", edit: "strip" };
 
@@ -43,6 +44,7 @@ function PanelBody({ panel }: { panel: NonNullable<Panel> }) {
   if (panel === "takes") return <TakesPanel />;
   if (panel === "inserts") return <InsertsPanel placed={placed} />;
   if (panel === "settings") return <SettingsPanel />;
+  if (panel === "fit") return <FitPanel />;
   return <PausesPanel />;
 }
 
@@ -84,7 +86,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
     if (wide && (view === "edit" || view === "join") && !panel) set({ panel: "words" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wide, view]);
-  const tab = panel && (tabs.includes(panel) || panel === "pauses") ? panel : "words";
+  const tab = panel && (tabs.includes(panel) || panel === "pauses" || panel === "fit") ? panel : "words";
   const shown = wide ? (view === "export" ? null : tab) : panel;
   const openOutput = (id: string) => go("edit", { outputId: id });
 
@@ -153,7 +155,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
             ) : (
               <header><h2>{TITLES[shown]}</h2><button type="button" className="icon" onClick={closePanel} aria-label="Done" data-testid="close-panel"><Icon name="check" /></button></header>
             )}
-            {shown === "pauses" && wide && <h2>Pauses</h2>}
+            {(shown === "pauses" || shown === "fit") && wide && <h2>{TITLES[shown]}</h2>}
             <fieldset className="panel-body" disabled={!!editedOn}>
               {wide && shown !== "words" && output && <OutputName id={output.id} name={output.name} />}
               <PanelBody panel={shown} />

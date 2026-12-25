@@ -30,6 +30,17 @@ class ProbeInfo:
     audio_codec: str | None = None
     # Recorded in high dynamic range (what iPhones do by default).
     hdr: bool = False
+    # Parts of the picture can be seen through.
+    alpha: bool = False
+
+    @property
+    def reader(self) -> list[str]:
+        """What ffmpeg needs in front of the file. Its own decoders of VP8 and VP9 drop the transparency."""
+        return ["-c:v", {"vp8": "libvpx", "vp9": "libvpx-vp9"}[self.video_codec]] if self.alpha and self.video_codec in ("vp8", "vp9") else []
+
+
+# Pixel formats with a fourth channel. A GIF says it has one whether it needs it or not.
+_SEE_THROUGH = re.compile(r"^(yuva|rgba|bgra|argb|abgr|gbrap|ya\d|pal8)")
 
 
 def probe(video: Path) -> ProbeInfo:
@@ -37,8 +48,8 @@ def probe(video: Path) -> ProbeInfo:
         [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,time_base,color_transfer"
-            ":stream_side_data=rotation:format=duration",
+            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,time_base,color_transfer,pix_fmt"
+            ":stream_side_data=rotation:stream_tags=alpha_mode:format=duration",
             "-of", "json",
             str(video),
         ],
@@ -73,6 +84,8 @@ def probe(video: Path) -> ProbeInfo:
         video_codec=vid.get("codec_name"),
         audio_codec=aud.get("codec_name") if aud else None,
         hdr=vid.get("color_transfer") in ("smpte2084", "arib-std-b67"),
+        alpha=vid.get("codec_name") != "gif" and (
+            {k.lower(): v for k, v in vid.get("tags", {}).items()}.get("alpha_mode") == "1" or bool(_SEE_THROUGH.match(vid.get("pix_fmt") or ""))),
     )
 
 

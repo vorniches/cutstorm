@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import storage
 from .ffmpeg_graph import to_sdr
-from .transcribe import probe
+from .transcribe import ProbeInfo, probe
 
 log = logging.getLogger("cutstorm")
 
@@ -54,6 +57,10 @@ def _build(media_id: str) -> None:
         size = f"-2:{side}" if info.width >= info.height else f"{side}:-2"
         chain = ["fps=30"] if info.fps is None or info.fps > 30 else []
         chain += [f"scale={size}", *(to_sdr() if info.hdr else [])]
+        if info.alpha and _build_clear(src, info, ",".join(chain), part):
+            if storage.find_media_file(media_id) is not None:
+                part.replace(dst)
+            return
         subprocess.run(
             ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
              "-vf", ",".join(chain), "-c:v", "libx264", "-preset", "veryfast", "-crf", "25",
@@ -70,6 +77,27 @@ def _build(media_id: str) -> None:
         part.unlink(missing_ok=True)
         with _lock:
             _waiting.discard(media_id)
+
+
+def _build_clear(src: Path, info: ProbeInfo, chain: str, out: Path) -> bool:
+    """HEVC, the only video with transparency that Safari shows. macOS makes it itself: what ffmpeg
+    writes here is refused by Apple's own decoder."""
+    tool = shutil.which("avconvert") if sys.platform == "darwin" else None
+    if tool is None:
+        return False
+    with tempfile.TemporaryDirectory(prefix="cutstorm-clear-") as tmp:
+        between, made = Path(tmp) / "a.mov", Path(tmp) / "b.mov"
+        for cmd in (
+            ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", *info.reader, "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
+             "-vf", f"{chain},format=yuva444p10le", "-c:v", "prores_ks", "-profile:v", "4444", "-c:a", "pcm_s16le", str(between)],
+            [tool, "--preset", "PresetHEVCHighestQualityWithAlpha", "--source", str(between), "--output", str(made)],
+        ):
+            done = subprocess.run(cmd, capture_output=True)
+            if done.returncode != 0:
+                log.warning("light.clear failed: %s", (done.stderr or done.stdout).decode("utf-8", "replace")[-300:])
+                return False
+        shutil.copyfile(made, out)
+    return True
 
 
 def sheet(media_id: str, number: int, duration: float) -> Path | None:

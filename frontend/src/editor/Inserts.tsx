@@ -1,13 +1,15 @@
 /** Pictures, videos and short sounds over the clips: on the video, on the strip, and their panel. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { boxAt } from "../project/box";
-import { mediaUrl } from "../project/media";
-import { changeEffect, changeInsert, changePins, isPin, removeItem, samePin } from "../project/ops";
+import { isPhone, mediaUrl } from "../project/media";
+import { changeEffect, changeInsert, changePins, confirmPlace, isPin, removeItem, samePin } from "../project/ops";
 import { wordsOf } from "../project/pins";
 import { player, usePlayer } from "../project/player";
 import { currentOutput, editOutput, gesture, report, set, useEditor } from "../project/store";
 import { frameNumber, laid, outputFps, placeEffects, placeInserts, placeMoves, pose, transcriptOf, type Placed, type Shown } from "../project/timeline";
 import type { Insert, Media, Motion, Output, Pin } from "../project/types";
+import { Page, PAGE } from "./Live";
+import { redrawKey, useRedraws, valuesOf } from "../project/live";
 import { addEffects, addInserts, chooseItem, layerOf, pinNear, putInsert, type Layer } from "./actions";
 import { follow } from "./follow";
 import { holdAndMove } from "./hold";
@@ -53,6 +55,10 @@ export function InsertLayer({ shown, target, background }: { shown: Shown[]; tar
 function InsertItem({ x, m, target, seen, background }: { x: Shown; m: Media; target: [number, number]; seen: boolean; background: string }) {
   const box = useRef<HTMLDivElement>(null);
   const { insert } = x;
+  const redraw = useRedraws((s) => s[redrawKey(useEditor.getState().outputId ?? "", insert.id)]);
+  const setting = useEditor((s) => s.panel === "settings" && s.itemId === insert.id);
+  // As with clips: the page itself is there to see settings change.
+  const live = m.live && !isPhone() && (setting || redraw) ? m.live : null;
   // Its motions change it with every frame, without React.
   useLayoutEffect(() => {
     const back = box.current!.querySelector<HTMLElement>(".insert-back");
@@ -67,6 +73,15 @@ function InsertItem({ x, m, target, seen, background }: { x: Shown; m: Media; ta
       drawn = n;
       const p = pose(x, rest, target, n);
       Object.assign(picture.style, boxAt(rest, p.rect, target), { opacity: String(p.shade) });
+      const page = box.current!.querySelector<HTMLElement>(".live");
+      if (page) {
+        const scale = box.current!.clientWidth / target[0];
+        const [left, top, w, h] = p.rect;
+        Object.assign(page.style, {
+          left: `${left * scale}px`, top: `${top * scale}px`, width: `${PAGE[0]}px`, height: `${PAGE[1]}px`,
+          transform: `scale(${(w * scale) / PAGE[0]}, ${(h * scale) / PAGE[1]})`, opacity: String(p.shade),
+        });
+      }
       if (back) back.style.opacity = String(p.back);
     };
     draw();
@@ -76,8 +91,15 @@ function InsertItem({ x, m, target, seen, background }: { x: Shown; m: Media; ta
     <div ref={box} style={{ visibility: seen ? "visible" : "hidden" }} data-testid={seen ? "insert-shown" : undefined} data-item={insert.id}>
       {insert.backdrop && <div className="insert-back" style={{ background }} />}
       {m.picture ? <img src={mediaUrl(m)} alt="" draggable={false} /> : <InsertVideo x={x} m={m} />}
+      {live && <div className={`live${m.alpha ? " clear" : ""}`}><InsertPage key={live.page} x={x} code={live.page} values={valuesOf(m, redraw)} last={m.duration} /></div>}
     </div>
   );
+}
+
+function InsertPage({ x, code, values, last }: { x: Shown; code: string; values: Record<string, unknown>; last: number }) {
+  const { time, playing, peeking } = usePlayer();
+  const t = Math.min(last, x.insert.in_sec + Math.max(0, time - x.from));
+  return <Page code={code} clip={x.insert.id} values={values} t={t} still={!playing && !peeking} />;
 }
 
 function placeOf(i: Insert, m: Media, target: [number, number]): React.CSSProperties {
@@ -358,7 +380,7 @@ function Chosen({ layer, run, busy }: { layer: Layer; run: (work: Promise<void>)
   const asked = (insert ?? effect)!.check && (
     <div className="stack check-note" data-testid="check-note">
       <p>The word it was on is not said in this take, so its place is a guess.</p>
-      <button type="button" onClick={() => editOutput((o) => (insert ? changeInsert(o, insert.id, { check: false }) : changeEffect(o, effect!.id, { check: false })))} data-testid="check-done">The place is right</button>
+      <button type="button" onClick={() => editOutput((o) => confirmPlace(o, itemId!))} data-testid="check-done">The place is right</button>
     </div>
   );
   if (effect) {
@@ -402,6 +424,7 @@ function Chosen({ layer, run, busy }: { layer: Layer; run: (work: Promise<void>)
         {m.has_audio && <Slider label="Its sound" id="insert-volume" value={i.volume} min={0} max={1} step={0.05} show={i.volume ? `${Math.round(i.volume * 100)} %` : "off"} onChange={(volume) => change({ volume })} />}
         <Slider label="Plays from" id="insert-in" value={i.in_sec} min={0} max={Math.max(0.1, m.duration - 0.1)} step={0.05} show={clock(i.in_sec, true)} onChange={(in_sec) => change({ in_sec })} />
       </>}
+      {m?.live && <button type="button" onClick={() => set({ panel: "settings" })} data-testid="insert-settings"><Icon name="settings" size={16} />Settings of the page</button>}
       <div className="row">
         <FileButton id="insert-replace" accept="image/*,video/*,.mkv" multiple={false} onFiles={(f) => !busy && run(addInserts(f, i.id))}>Replace</FileButton>
         <button type="button" onClick={remove} data-testid="item-remove"><Icon name="trash" size={16} />Remove</button>

@@ -60,7 +60,7 @@ class _Picture:
         chain = ",".join([*([] if still else [f"fps={fps}:start_time=0"]), *(to_sdr() if info.hdr else []), *steps, "format=yuva420p"])
         self._errors = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(
-            ["ffmpeg", "-nostats", "-loglevel", "error", "-nostdin", *([] if still else ["-ss", f"{i.in_sec:.6f}"]), "-i", str(path),
+            ["ffmpeg", "-nostats", "-loglevel", "error", "-nostdin", *([] if still else [*info.reader, "-ss", f"{i.in_sec:.6f}"]), "-i", str(path),
              "-map", "0:v:0", "-vf", chain, "-frames:v", str(frames), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuva420p", "pipe:1"],
             stdout=subprocess.PIPE, stderr=self._errors,
         )

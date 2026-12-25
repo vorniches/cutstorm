@@ -17,7 +17,7 @@ from .storage import (
     MIME_BY_EXT,
     find_extra_audio,
     find_media_file,
-    preview_path,
+    find_preview,
     validate_video_id,
 )
 from .transcribe import probe
@@ -67,9 +67,9 @@ def api_fonts() -> dict:
 @router.get("/api/video/{video_id}")
 def api_video(video_id: str) -> FileResponse:
     validate_video_id(video_id)
-    preview = preview_path(video_id)
-    if preview.exists():
-        return FileResponse(preview, media_type="video/mp4")
+    preview = find_preview(video_id)
+    if preview is not None:
+        return FileResponse(preview, media_type=MIME_BY_EXT[preview.suffix[1:]])
     path = find_media_file(video_id)
     if path is None:
         raise HTTPException(status_code=404, detail="video not found")

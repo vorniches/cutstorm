@@ -25,10 +25,12 @@ from .storage import (
     hash_file,
     meta_lock,
     meta_path,
+    find_preview,
     preview_path,
     update_meta,
     video_path,
 )
+from .video_codec import clear_args
 from .transcribe import ProbeInfo, align_known_text, probe, probe_pixels, transcribe_stream
 
 log = logging.getLogger("cutstorm")
@@ -50,22 +52,28 @@ def _video_codec(path: Path) -> str | None:
 
 
 def _ensure_preview(video_id: str, src: Path) -> None:
-    """Build an H.264 preview in the background for browser-hostile codecs
-    (e.g. iPhone HEVC screen recordings, GIFs): browsers either can't decode them
+    """Build a preview in the background for browser-hostile codecs
+    (e.g. iPhone HEVC screen recordings, GIFs, ProRes): browsers either can't decode them
     or stall for seconds per seek. Playback serves the preview; export,
     peaks, thumbnails and whisper keep reading the original."""
-    if preview_path(video_id).exists() or video_id in _preview_building:
+    if find_preview(video_id) is not None or video_id in _preview_building:
         return
-    if _video_codec(src) not in ("hevc", "gif"):
+    if _video_codec(src) not in ("hevc", "gif", "prores", "qtrle", "png"):
         return
+    clear = probe(src).alpha
     _preview_building.add(video_id)
 
     def worker() -> None:
-        dst = preview_path(video_id)
+        dst = preview_path(video_id, "webm" if clear else "mp4")
         tmp = dst.with_name(dst.name + ".part")
+        size = r"scale=-2:trunc(min(1280\,ih)/2)*2"
         cmd = [
             "ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(src),
-            "-vf", r"scale=-2:trunc(min(1280\,ih)/2)*2",
+            "-vf", f"{size}:out_color_matrix=bt709:out_range=tv,format=yuva420p", *clear_args(), "-g", "30",
+            "-c:a", "libopus", "-b:a", "128k", "-f", "webm", str(tmp),
+        ] if clear else [
+            "ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(src),
+            "-vf", size,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-g", "30",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart", "-f", "mp4", str(tmp),

@@ -1,16 +1,17 @@
 /** What the buttons of the editor do. */
-import { gesture, currentOutput, edit, editOutput, notify, report, set, useEditor, type View } from "../project/store";
+import { gesture, currentOutput, edit, editOutput, editTranscript, notify, report, set, useEditor, type View } from "../project/store";
 import {
   addMove, addOutput, addSource, changeClip, changeInsert, chooseTake, duplicateClip, keepParts, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
   placePins, removeItem, split, trim, type Moment,
 } from "../project/ops";
 import { addFiles, evenOutNew, placeLater, sendUploads, take, uploadVideo, watchMedia, type Taken } from "../project/media";
-import { carryPins } from "../project/pins";
+import { carryPins, wordsIn, wordsOf } from "../project/pins";
+import { divideInto, lineOf, respell } from "../project/line";
 import {
   clipAt, durationOf, frameOf, lengthOf, moveAt, movesOf, outputFps, pinAt, placeEffects, placeInserts, placeMoves, placeOutput, sourceTime, targetSize, transcriptOf,
   type Placed, type PlacedMove, type Shown,
 } from "../project/timeline";
-import { getMedia, hitOf, speechOf, uploadPicture, uploadTrack } from "../project/api";
+import { getMedia, hitOf, speechOf, uploadPicture, uploadTrack, type Reading } from "../project/api";
 import { player, usePlayer } from "../project/player";
 import { addressOf, closeProject, startProject } from "../project/save";
 import { useSettings } from "../project/settings";
@@ -127,11 +128,17 @@ export function chosenClip(): Clip | null {
   return h.output.clips.find((c) => c.id === state().clipId) ?? h.placed[h.index].clip;
 }
 
+/** The text of a clip, divided at these cuts. */
+function linesOf(clip: Clip, cuts: number[]): string[] | null {
+  const { project, transcripts } = state();
+  return clip.line ? divideInto(clip.line, wordsIn(wordsOf(transcriptOf(project!, transcripts, clip.media_id)), clip), cuts) : null;
+}
+
 export function splitHere(): void {
   const h = here();
   if (!h) return;
   const { clip } = h.placed[h.index];
-  editOutput((o) => split(o, clip.id, h.at));
+  editOutput((o) => split(o, clip.id, h.at, linesOf(clip, [h.at]) as [string, string] | null));
   const after = currentOutput(state());
   const i = after?.clips.findIndex((c) => c.id === clip.id) ?? -1;
   if (after && after !== h.output && state().clipId) set({ clipId: after.clips[i + 1].id });
@@ -177,19 +184,21 @@ export async function pausesOf(clip: Clip, threshold_sec: number, padding_sec: n
 }
 
 export function removePauses(clip: Clip, keep: [number, number][]): void {
-  editOutput((o) => keepParts(o, clip.id, keep));
+  const lines = linesOf(clip, keep.slice(1).map(([a], i) => (keep[i][1] + a) / 2));
+  editOutput((o) => keepParts(o, clip.id, keep, lines));
   set({ panel: null });
 }
 
 /** Use another take, and play it. What is pinned to the clip goes to the same words. */
-export async function putTake(clip: Clip, take: Take, others: Take[]): Promise<void> {
-  const { project, transcripts } = state();
+export async function putTake(clip: Clip, take: Take, others: Take[], spelling: Reading["spelling"] = []): Promise<void> {
+  const { project, transcripts, media } = state();
   const output = currentOutput(state());
   if (!project || !output) return;
   const said = (id: string) => transcriptOf(project, transcripts, id);
+  const line = lineOf(project, transcripts, media[clip.media_id], clip);
   let moments: Moment[];
   try {
-    const found = carryPins(output, clip.id, clip, said(clip.media_id), take, said(take.media_id));
+    const found = carryPins(output, clip.id, clip, said(clip.media_id), take, said(take.media_id), line);
     // Waiting would cost a phone its permission to play.
     moments = Array.isArray(found) ? found : await found;
   } catch (err) {
@@ -197,10 +206,13 @@ export async function putTake(clip: Clip, take: Take, others: Take[]): Promise<v
   }
   if (currentOutput(state()) !== output) return;
   const even = output.even_volume;
+  const done = gesture();
+  if (spelling.length) editTranscript(take.media_id, (list) => respell(list, spelling));
   editOutput((o) => {
     const next = placePins(o, clip.id, moments, (x) => chooseTake(x, clip.id, take, others));
-    return even ? changeClip(next, clip.id, { volume: 1 }) : next;
+    return changeClip(next, clip.id, { line, ...(even ? { volume: 1 } : null) });
   });
+  done();
   if (even) void evenOutNew(take.media_id);
   set({ clipId: clip.id, itemId: null });
   // The new plan reaches the player with the next render.
@@ -342,11 +354,12 @@ export function putInsert(m: Media, name: string, from: number): number | null {
   const until = at + (m.picture ? PICTURE_SEC : m.duration);
   const end = until < following - 0.1 ? pinNear(placed, until, m.picture ? NEAR_SEC : 0, true) : following < total ? "next" as const : pinAt(placed, total, true);
   const insert: Insert = {
-    id: newId(), media_id: m.id, name, start, end, in_sec: 0, volume: 0, mode: "fit", size: 1, x: 50, y: 50, backdrop: true, check: false,
+    id: newId(), media_id: m.id, name, start, end, in_sec: 0, volume: 0, mode: "fit", size: 1, x: 50, y: 50, backdrop: !m.alpha || !!m.picture, check: false,
     // They come and go like the last one did.
     enter: null, leave: null, push: 0, ...lastMotion(output),
   };
   editOutput((o) => ({ ...o, inserts: [...o.inserts, insert] }));
+  if (m.alpha) watchMedia();
   chooseItem(insert.id, at);
   return end === "next" ? following : timeOf(placed, end);
 }

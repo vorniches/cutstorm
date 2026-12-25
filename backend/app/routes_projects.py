@@ -35,7 +35,7 @@ from .storage import (
     meta_lock,
     meta_path,
     output_path,
-    preview_path,
+    find_preview,
     referenced_extra_ids,
     update_meta,
     validate_video_id,
@@ -188,8 +188,8 @@ def delete_transcript(video_id: str, drop_video: bool = False) -> dict:
     if drop_video and media is not None:
         media.unlink()
         removed.append("video")
-    preview = preview_path(video_id)
-    if drop_video and preview.exists():
+    preview = find_preview(video_id)
+    if drop_video and preview is not None:
         preview.unlink()
         removed.append("preview")
     if drop_video:

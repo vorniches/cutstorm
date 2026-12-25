@@ -37,6 +37,16 @@ class Track(BaseModel):
     offset: float = 0.0
 
 
+class Fit(BaseModel):
+    """How a recording is shifted and enlarged so that it lies where another picture did. What the frame and its
+    moves do comes on top of it."""
+    # In widths and heights of the picture.
+    x: float = Field(default=0.0, ge=-1.0, le=1.0)
+    y: float = Field(default=0.0, ge=-1.0, le=1.0)
+    # Around the middle.
+    scale: float = Field(default=1.0, ge=0.25, le=4.0)
+
+
 class Source(BaseModel):
     media_id: str = Field(pattern=ID)
     name: str | None = None
@@ -46,6 +56,8 @@ class Source(BaseModel):
     caption_track: str = "source"
     # Of the file's own sound. 0 when a separate microphone replaces it.
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    # Of everything cut from this file, unless a clip has its own.
+    fit: Fit | None = None
 
     def plain_sound(self, in_sec: float) -> bool:
         """The one-file form can say how it sounds: linked tracks start with the clip."""
@@ -60,6 +72,12 @@ class Frame(BaseModel):
     zoom: float = Field(default=1.0, ge=1.0, le=8.0)
 
 
+class Was(BaseModel):
+    """Where something was before its word went missing."""
+    media_id: str = Field(pattern=ID)
+    at: float = Field(ge=0.0)
+
+
 class Move(BaseModel):
     """A move of the frame of a clip, from wherever it is at that moment."""
     id: str = Field(min_length=1, max_length=64)
@@ -72,6 +90,7 @@ class Move(BaseModel):
     curve: Literal["smooth", "out", "linear"] = "smooth"
     # Its word was missing in a new take.
     check: bool = False
+    was: Was | None = None
 
 
 class Take(BaseModel):
@@ -79,6 +98,8 @@ class Take(BaseModel):
     media_id: str = Field(pattern=ID)
     in_sec: float = Field(ge=0.0)
     out_sec: float = Field(gt=0.0)
+    # Only when it differs from the one of its source.
+    fit: Fit | None = None
 
     @model_validator(mode="after")
     def _range(self) -> "Take":
@@ -99,6 +120,10 @@ class Clip(BaseModel):
     moves: list[Move] = Field(default_factory=list)
     # The other takes; the one in use is the clip itself.
     takes: list[Take] = Field(default_factory=list)
+    # In the place of the one its source has.
+    fit: Fit | None = None
+    # What should be said here, spelled as it should be.
+    line: str | None = Field(default=None, max_length=20000)
 
     @model_validator(mode="after")
     def _range(self) -> "Clip":
@@ -121,6 +146,8 @@ class Pin(BaseModel):
     """A moment of a clip as a time in its source, so cutting around it does not move it."""
     clip: str = Field(min_length=1, max_length=64)
     at: float = Field(ge=0.0)
+    # Set while its place is a guess: there it goes back to when the old take returns.
+    was: Was | None = None
 
 
 class Motion(BaseModel):
@@ -223,6 +250,9 @@ class Project(BaseModel):
     def source(self, media_id: str) -> Source:
         return next(s for s in self.sources if s.media_id == media_id)
 
+    def fit_of(self, clip: Clip) -> Fit | None:
+        return clip.fit or self.source(clip.media_id).fit
+
     def output(self, output_id: str) -> Output | None:
         return next((o for o in self.outputs if o.id == output_id), None)
 
@@ -321,8 +351,9 @@ def delete_media(media_id: str) -> None:
     media = storage.find_media_file(media_id)
     if media is not None:
         media.unlink()
-    storage.preview_path(media_id).unlink(missing_ok=True)
-    storage.final_path(media_id).unlink(missing_ok=True)
+    for ext in ("mp4", "webm"):
+        storage.preview_path(media_id, ext).unlink(missing_ok=True)
+        storage.final_path(media_id, ext).unlink(missing_ok=True)
     light.light_path(media_id).unlink(missing_ok=True)
     for sheet in storage.OUTPUTS_DIR.glob(f"thumbs_{media_id}_*.jpg"):
         sheet.unlink(missing_ok=True)
@@ -392,7 +423,7 @@ def to_state(project: Project) -> ProjectState | None:
     if len(output.clips) != 1 or source.media_id != project.id or output.inserts or output.effects:
         return None
     clip = output.clips[0]
-    if clip.frame is not None or clip.moves or clip.volume != 1.0 or clip.takes or not source.plain_sound(clip.in_sec):
+    if clip.frame is not None or clip.moves or clip.volume != 1.0 or clip.takes or clip.line or project.fit_of(clip) or not source.plain_sound(clip.in_sec):
         return None
     media = read_media(source.media_id) or {}
     whole = clip.out_sec >= float(media.get("duration") or 0.0) - 1e-3
