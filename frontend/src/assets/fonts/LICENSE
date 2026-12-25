@@ -1,8 +1,8 @@
-Onest (https://github.com/nicholasbarrow/onest)
-Copyright (c) 2021-2024, Nikita Kanunnikov / Onest project authors.
+Oswald: Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
+Roboto: Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
 
 Licensed under the SIL Open Font License, Version 1.1.
 Full text: https://openfontlicense.org/open-font-license-official-text/
 
-The onest-*.woff2 files are subsets of the variable font (weights 400 to 800) from
-Google Fonts, kept here so that the page needs no network.
+The woff2 files are subsets of the variable fonts from Google Fonts, kept here so
+that the page needs no network.
