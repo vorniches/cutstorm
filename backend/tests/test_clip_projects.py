@@ -281,3 +281,45 @@ def test_pauses_become_separate_ranges(client, data):
     video = media(data, "a" * 16, *colour("red", seconds=4), segments=[{"start": 0, "end": 4, "text": "x x x", "words": [w(0.5, 1), w(1.1, 1.5), w(3, 3.5)]}])
     keep = client.post(f"/api/media/{video}/speech", json={"in_sec": 0, "out_sec": 4}).json()["keep"]
     assert [[round(t, 2) for t in k] for k in keep] == [[0.42, 1.58], [2.92, 3.58]]
+
+
+def test_a_save_repeated_after_a_lost_answer_is_one_save(client, data):
+    video = media(data, "a" * 16, *colour("red"))
+    body = {**project([{"id": OUT1, "clips": [clip(video, 0, 1)]}]), "save_id": "s1"}
+    assert save(client, body).json()["revision"] == 1
+    assert save(client, body).json()["revision"] == 1
+    assert save(client, {**body, "save_id": "s2"}).status_code == 409
+
+
+def test_an_export_knows_when_it_is_out_of_date(client, data):
+    video = media(data, "a" * 16, *colour("red"))
+    body = project([{"id": OUT1, "clips": [clip(video, 0, 1)]}])
+    assert export(client, body)[OUT1]["stale"] is False
+    body["outputs"][0]["name"] = "renamed"
+    assert save(client, body, base=1).status_code == 200
+    assert client.get(f"/api/exports?project_id={PROJECT}").json()[0]["stale"] is False
+    body["outputs"][0]["clips"][0]["out_sec"] = 0.5
+    assert save(client, body, base=2).status_code == 200
+    assert client.get(f"/api/exports?project_id={PROJECT}").json()[0]["stale"] is True
+
+
+def test_the_last_device_to_open_a_project_edits_it(client):
+    phone, desk = {"device": "p", "name": "iPhone"}, {"device": "d", "name": "computer"}
+    url = f"/api/projects/{PROJECT}/editor"
+    assert client.post(url, json=phone).json() == {"before": None}
+    assert client.post(url, json=phone).json() == {"before": None}
+    assert client.post(url, json=desk).json() == {"before": "iPhone"}
+    # The phone saying goodbye late does not take the project from the desktop.
+    client.post(f"{url}/released", json=phone)
+    assert client.post(url, json=phone).json() == {"before": "computer"}
+    client.post(f"{url}/released", json=phone)
+    assert client.post(url, json=desk).json() == {"before": None}
+
+
+def test_media_tells_its_rate_and_loudness(client, data):
+    loud = media(data, "a" * 16, *colour("red", rate=60))
+    silent = media(data, "b" * 16, *colour("red", tone=None))
+    info = client.get(f"/api/media/{loud}").json()
+    assert info["fps"] == [60, 1] and info["has_audio"]
+    assert -30 < client.get(f"/api/media/{loud}/loudness").json()["loudness"] < -10
+    assert client.get(f"/api/media/{silent}/loudness").json()["loudness"] is None

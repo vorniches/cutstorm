@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -100,3 +101,14 @@ def sheet(media_id: str, number: int, duration: float) -> Path | None:
             raise RuntimeError(done.stderr.decode("utf-8", "replace")[-300:] or "no frames")
         part.replace(out)
         return out
+
+
+def loudness(path: Path) -> float | None:
+    """Loudness of a file in LUFS. None when it has no sound, or only silence."""
+    done = subprocess.run(
+        ["ffmpeg", "-nostats", "-nostdin", "-i", str(path), "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+        capture_output=True, text=True, errors="replace",
+    )
+    found = re.findall(r"^\s+I:\s+(-?[\d.]+) LUFS", done.stderr, flags=re.M)
+    value = float(found[-1]) if found else None
+    return value if value is not None and value > -60 else None

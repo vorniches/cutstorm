@@ -18,6 +18,7 @@ from typing import Callable, Hashable, Optional
 from playwright.async_api import async_playwright
 
 from .canvas import hex_to_ffmpeg_color
+from . import phones
 from .export_jobs import ExportJob
 from .ffmpeg_graph import audio_mix, loop_filters
 from .models import Canvas, Position, Segment, Size, Style
@@ -96,6 +97,7 @@ async def _capture_frames(
         context = await browser.new_context(
             viewport={"width": target_w, "height": target_h},
             device_scale_factor=1,
+            extra_http_headers={phones.RENDER_HEADER: phones.render_key},
         )
         page = await context.new_page()
         await page.goto(render_url or render_page_url(), wait_until="networkidle")

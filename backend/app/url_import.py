@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Header, HTTPException, Query
 
 from . import storage, ws
-from .ingest import finalize_uploaded_media
+from .ingest import add_media, finalize_uploaded_media
 from .models import FetchUrlRequest, TranscribeResponse
 from .security import is_public_url
 from .storage import find_media_file, meta_path
@@ -192,7 +192,7 @@ async def api_fetch_url(
             cache_key = json.dumps({"model": req.model, "language": req.language}, sort_keys=True)
             if meta_file.exists():
                 meta = json.loads(meta_file.read_text())
-                if meta.get("_cache_key") == cache_key:
+                if req.as_media or meta.get("_cache_key") == cache_key:
                     meta.pop("_cache_key", None)
                     log.info("fetch_url.cache_hit url=%s video_id=%s", url, cached_id)
                     return TranscribeResponse(**meta)
@@ -251,6 +251,13 @@ async def api_fetch_url(
     except Exception:
         host = "url"
     filename = f"{host}.mp4"
+
+    if req.as_media:
+        media_id = await add_media(dl_path, "mp4", filename)
+        meta = json.loads(meta_path(media_id).read_text())
+        resp = TranscribeResponse(**{k: v for k, v in meta.items() if k != "_cache_key"})
+        cache_entry.write_text(json.dumps({"url": url, "video_id": media_id}))
+        return resp
 
     resp = await finalize_uploaded_media(
         tmp_path=dl_path,

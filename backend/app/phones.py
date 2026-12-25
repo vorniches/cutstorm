@@ -35,6 +35,10 @@ PORT = int(os.environ.get("PHONE_PORT") or 8001)
 COOKIE = "cutstorm_phone"
 COOKIE_AGE = 400 * 24 * 3600  # the longest browsers keep one
 CLAIM = "/api/phones/claim"
+# An export started from a phone photographs the captions through the phone port;
+# the page then needs the list of fonts.
+RENDER_HEADER = "x-cutstorm-render"
+render_key = secrets.token_urlsafe(32)
 
 # No I, O, 0 or 1: the code can also be read off the screen and typed.
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -194,6 +198,9 @@ class PhoneGate:
         path = scope["path"]
         if scope["type"] == "http":
             if path == CLAIM or (scope["method"] in ("GET", "HEAD") and _is_page_file(path)):
+                return await self.app(scope, receive, send)
+            given = dict(scope["headers"]).get(RENDER_HEADER.encode(), b"")
+            if path == "/api/fonts" and secrets.compare_digest(given, render_key.encode()):
                 return await self.app(scope, receive, send)
         cookie = SimpleCookie(dict(scope["headers"]).get(b"cookie", b"").decode("latin-1"))
         phone = phones.by_key(cookie[COOKIE].value if COOKIE in cookie else None)

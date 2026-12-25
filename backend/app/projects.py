@@ -89,6 +89,8 @@ class Output(BaseModel):
     source_volume: float = Field(default=1.0, ge=0.0, le=2.0)
     loop: bool = False
     watermark: bool = True
+    # New clips get the volume that makes them as loud as the others.
+    even_volume: bool = False
 
 
 class Project(BaseModel):
@@ -97,6 +99,8 @@ class Project(BaseModel):
     name: str = Field(default="Untitled", max_length=300)
     revision: int = 0
     updated_at: float = 0.0
+    # Which save made this revision: a device that never got the answer asks again.
+    save_id: str | None = Field(default=None, max_length=64)
     preset: str | None = None
     sources: list[Source] = Field(default_factory=list)
     outputs: list[Output] = Field(default_factory=list)
@@ -161,6 +165,8 @@ def save(project: Project, base_revision: int) -> Project:
     """Write the project if nobody changed it since `base_revision`."""
     with projects_lock:
         current = load(project.id)
+        if current and project.save_id and current.save_id == project.save_id:
+            return current
         if (current.revision if current else 0) != base_revision:
             raise Conflict(project.id)
         saved = project.model_copy(update={"revision": base_revision + 1, "updated_at": time.time()})

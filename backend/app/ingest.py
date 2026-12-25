@@ -379,7 +379,7 @@ async def add_media(tmp_path: Path, ext: str, filename: str | None) -> str:
                 segments=[], original_filename=filename, is_audio_only=info.is_audio_only,
                 status="done", percent=100,
             ).model_dump(mode="json")
-            meta |= {"media_only": True, "has_audio": info.has_audio, "_cache_key": "__no_subs__"}
+            meta |= {"media_only": True, "_cache_key": "__no_subs__"}
             atomic_write_text(meta_path(media_id), json.dumps(meta))
     light.ensure(media_id)
     return media_id

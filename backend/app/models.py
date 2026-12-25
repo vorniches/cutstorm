@@ -73,6 +73,8 @@ class FetchUrlRequest(BaseModel):
     language: str | None = "ru"
     model: str | None = None
     generate_subs: bool = True
+    # Take the video in as material for a project of clips, not as a project.
+    as_media: bool = False
 
 
 class TranscriptSummary(BaseModel):

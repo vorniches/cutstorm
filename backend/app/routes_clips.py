@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import threading
@@ -19,6 +21,7 @@ from .ingest import transcribe_media, transcribe_tasks
 from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim
 from .projects import Output, Project
 from .routes_export import _encode_gif, plan_export, render_plan
+from .transcribe import probe
 from .storage import edit_meta, find_media_file, gif_output_path, output_path, validate_video_id
 
 log = logging.getLogger("cutstorm")
@@ -36,15 +39,24 @@ class SaveProject(BaseModel):
     project: Project
 
 
+def _measured(media_id: str, path: Path) -> dict:
+    info = probe(path)
+    found = {"fps": [info.fps.numerator, info.fps.denominator] if info.fps else None, "has_audio": info.has_audio}
+    edit_meta(media_id, lambda d: d.update(probe=found))
+    return found
+
+
 def media_info(media_id: str) -> dict | None:
     data = projects.read_media(media_id)
-    if data is None or find_media_file(media_id) is None:
+    path = find_media_file(media_id)
+    if data is None or path is None:
         return None
     return {
         "id": media_id,
         "name": data.get("original_filename"),
         "is_audio_only": bool(data.get("is_audio_only")),
         "light": light.light_path(media_id).exists(),
+        **(data.get("probe") or _measured(media_id, path)),
         **{k: data.get(k) for k in ("duration", "width", "height", "language", "status", "percent", "error")},
         "segments": data.get("segments") or [],
     }
@@ -96,7 +108,40 @@ def save_project(project_id: str, req: SaveProject) -> dict:
         saved = projects.save(req.project, req.base_revision)
     except projects.Conflict:
         raise HTTPException(status_code=409, detail="the project was changed on another device")
+    ws.push(f"project-{project_id}", {"phase": "saved", "revision": saved.revision})
     return {"revision": saved.revision, "updated_at": saved.updated_at}
+
+
+class Editor(BaseModel):
+    device: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+
+
+# Who edits a project now. The last device to open it does; it tells the one
+# before, which saves and steps back.
+_editors: dict[str, Editor] = {}
+
+
+@router.post("/api/projects/{project_id}/editor")
+def take_over(project_id: str, req: Editor) -> dict:
+    validate_video_id(project_id)
+    before = _editors.get(project_id)
+    _editors[project_id] = req
+    if before is None or before.device == req.device:
+        return {"before": None}
+    ws.push(f"project-{project_id}", {"phase": "editor", **req.model_dump()})
+    return {"before": before.name}
+
+
+@router.post("/api/projects/{project_id}/editor/released")
+def released(project_id: str, req: Editor) -> dict:
+    """The device before has saved everything, or closed the project."""
+    validate_video_id(project_id)
+    current = _editors.get(project_id)
+    if current is not None and current.device == req.device:
+        del _editors[project_id]
+    ws.push(f"project-{project_id}", {"phase": "released", "device": req.device})
+    return {"ok": True}
 
 
 @router.delete("/api/projects/{project_id}")
@@ -193,6 +238,19 @@ async def post_transcribe(media_id: str, req: TranscribeMedia) -> dict:
     return {"started": transcribe_media(media_id, req.language, req.model)}
 
 
+@router.get("/api/media/{media_id}/loudness")
+def get_loudness(media_id: str) -> dict:
+    """How loud the file is, in LUFS. None for silence."""
+    validate_video_id(media_id)
+    data, path = projects.read_media(media_id), find_media_file(media_id)
+    if data is None or path is None:
+        raise HTTPException(status_code=404, detail="video not found")
+    if "loudness" not in data:
+        data["loudness"] = light.loudness(path)
+        edit_meta(media_id, lambda d: d.update(loudness=data["loudness"]))
+    return {"loudness": data["loudness"]}
+
+
 @router.post("/api/media/{media_id}/speech")
 def post_speech(media_id: str, req: Pauses) -> dict:
     """The parts of a clip that hold speech, in source time: the clip without its pauses."""
@@ -221,6 +279,7 @@ class ExportOutputs(BaseModel):
 # The last export of every output since the server started.
 _exports: dict[str, dict] = {}
 _export_jobs: dict[str, export_jobs.ExportJob] = {}
+_signatures: dict[str, str] = {}
 _exports_lock = threading.Lock()
 
 
@@ -230,6 +289,16 @@ def _report(output_id: str, job: export_jobs.ExportJob, **change) -> None:
             return  # a newer export of the same output has taken over
         record = _exports[output_id] = {**_exports[output_id], **change}
     ws.push(EXPORTS_CHANNEL, {"phase": "export", **record})
+
+
+def _signature(project: Project, output: Output) -> str:
+    """Changes when a new export of the output would look or sound different."""
+    used = {c.media_id for c in output.clips}
+    words = [[s.model_dump() for s in _transcripts(project)(m)] for m in sorted(used)] if output.captions.enabled else []
+    data = output.model_dump(exclude={"name", "even_volume"})
+    data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
+    data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def _transcripts(project: Project):
@@ -331,6 +400,7 @@ def start_exports(project_id: str, req: ExportOutputs, request: Request) -> list
                 "state": "queued", "percent": 0, "error": None, "revision": project.revision,
                 "queued_at": time.time(),
             }
+            _signatures[output.id] = _signature(project, output)
         records.append(record)
         ws.push(EXPORTS_CHANNEL, {"phase": "export", **record})
         job.submit(lambda o=output, j=job: _render(project, o, req.format, req.gif_quality, render_url, j))
@@ -343,7 +413,8 @@ def list_exports(project_id: str | None = None) -> list[dict]:
     with _exports_lock:
         found = dict(_exports)
     if project_id is not None:
-        outputs = _load(project_id).outputs
+        project = _load(project_id)
+        outputs = project.outputs
         for o in outputs:
             for fmt, path in (("mp4", output_path(o.id)), ("gif", gif_output_path(o.id))):
                 if o.id not in found and path.exists():
@@ -353,6 +424,12 @@ def list_exports(project_id: str | None = None) -> list[dict]:
                         "percent": 100, "error": None, "bytes": stat.st_size, "finished_at": stat.st_mtime,
                     }
         found = {k: v for k, v in found.items() if v["project_id"] == project_id and k in {o.id for o in outputs}}
+        for oid, record in found.items():
+            if oid in _signatures:
+                stale = _signatures[oid] != _signature(project, project.output(oid))
+            else:
+                stale = record["finished_at"] < project.updated_at
+            found[oid] = {**record, "stale": stale}
     return list(found.values())
 
 

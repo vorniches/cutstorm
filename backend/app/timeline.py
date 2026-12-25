@@ -1,7 +1,7 @@
 """Where the clips of an output lie in time, and which captions they show.
 
 `frontend/src/project/timeline.ts` does the same for the preview; both are
-tested against `tests/fixtures/timeline_cases.json`.
+tested against `tests/cases/timeline_cases.json`.
 """
 from __future__ import annotations
 
