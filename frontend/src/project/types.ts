@@ -89,7 +89,18 @@ export type ExportRecord = {
   percent: number;
   error: string | null;
   bytes?: number;
+  queued_at?: number;
   stale?: boolean;
+};
+
+/** What the first video of a new project looks like. */
+export type Look = Pick<Output, "canvas" | "captions" | "watermark">;
+
+/** Choices that every project and every device shares. */
+export type Settings = {
+  export: { format: ExportFormat; gif_quality: GifQuality };
+  look: Look | null;
+  pauses: { threshold_sec: number; padding_sec: number };
 };
 
 /** 16 hex characters. `crypto.randomUUID` is missing on plain HTTP. */

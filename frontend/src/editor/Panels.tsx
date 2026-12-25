@@ -7,7 +7,8 @@ import { speechSettings } from "../project/media";
 import { applyLook, changeClip, changeTrack, defaultStyle, evenOut, removeTrack } from "../project/ops";
 import { currentOutput, edit, editOutput, gesture, notify, report, set, useEditor } from "../project/store";
 import { frameOf, targetSize } from "../project/timeline";
-import type { Clip, Frame, Media, Output, Track } from "../project/types";
+import { keepSettings, useSettings } from "../project/settings";
+import type { Clip, Frame, Look, Media, Output, Track } from "../project/types";
 import { chosenClip, pausesOf, removePauses } from "./actions";
 import { usePlayer } from "../project/player";
 import { Choice, clock, Colour, FileButton, Icon, More, Slider, Toggle } from "./ui";
@@ -134,13 +135,27 @@ function chooseTrack(id: string, output: Output): void {
 function SameForAll() {
   const output = useEditor(currentOutput)!;
   const many = useEditor((s) => s.project!.outputs.length > 1);
-  if (!many) return null;
+  const usual = useSettings((s) => s.look);
+  const look: Look = { canvas: output.canvas, captions: { ...output.captions, track: "clips" }, watermark: output.watermark };
   return (
-    <button type="button" className="wide" data-testid="apply-to-all" onClick={() => {
-      edit((p) => applyLook(p, output.id));
-      notify("All videos of this project now have this format and these captions.");
-    }}>Use this format and captions for all videos</button>
+    <div className="stack">
+      {many && <button type="button" className="wide" data-testid="apply-to-all" onClick={() => {
+        edit((p) => applyLook(p, output.id));
+        notify("All videos of this project now have this format and these captions.");
+      }}>Use this format and captions for all videos</button>}
+      <button type="button" className="wide" data-testid="keep-look" disabled={same(usual, look)} onClick={() => {
+        keepSettings({ look });
+        notify("New projects will start with this format, these captions and this choice of the mark.");
+      }}>{same(usual, look) ? "New projects start like this" : "Start new projects like this"}</button>
+    </div>
   );
+}
+
+/** Equal whatever the order of the keys: one of them has been on the server. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return a === b;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every((k) => same((a as any)[k], (b as any)[k]));
 }
 
 const SHAPES: [AspectPreset | "custom", string][] = [["9:16", "9:16"], ["4:5", "4:5"], ["1:1", "1:1"], ["16:9", "16:9"], ["source", "Original"], ["custom", "Crop"]];
@@ -295,8 +310,8 @@ export function PausesPanel() {
   const output = useEditor(currentOutput)!;
   const clipId = useEditor((s) => s.clipId);
   const clip = output.clips.find((c) => c.id === clipId) ?? chosenClip();
-  const [threshold, setThreshold] = useState(0.4);
-  const [padding, setPadding] = useState(0.08);
+  const [threshold, setThreshold] = useState(useSettings.getState().pauses.threshold_sec);
+  const [padding, setPadding] = useState(useSettings.getState().pauses.padding_sec);
   const [keep, setKeep] = useState<[number, number][] | null>(null);
   const key = clip ? `${clip.id} ${clip.in_sec} ${clip.out_sec}` : "";
   useEffect(() => {
@@ -317,7 +332,10 @@ export function PausesPanel() {
     <div className="stack">
       <Slider label="Cut pauses longer than" id="trim-threshold" value={threshold} min={0.1} max={2} step={0.05} show={`${threshold.toFixed(2)} s`} onChange={setThreshold} />
       <Slider label="Leave around words" id="trim-padding" value={padding} min={0} max={0.5} step={0.01} show={`${padding.toFixed(2)} s`} onChange={setPadding} />
-      <button type="button" className="primary wide" disabled={nothing} data-testid="remove-pauses" onClick={() => removePauses(clip, keep!)}>
+      <button type="button" className="primary wide" disabled={nothing} data-testid="remove-pauses" onClick={() => {
+        keepSettings({ pauses: { threshold_sec: threshold, padding_sec: padding } });
+        removePauses(clip, keep!);
+      }}>
         {!keep ? "Looking for pauses…" : nothing ? "No such pauses" : `Remove ${gone.toFixed(1)} s of pauses`}
       </button>
     </div>

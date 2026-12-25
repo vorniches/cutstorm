@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import logoUrl from "./assets/lockup.png";
 import { ApiError, call } from "./project/api";
 import { setOnPhone } from "./project/media";
+import { loadSettings } from "./project/settings";
 import { closeProject, openProject, setDeviceName } from "./project/save";
 import { notify, report, set, useEditor, type View } from "./project/store";
 import { startWith } from "./editor/actions";
@@ -56,6 +57,7 @@ function Main() {
       setLocal(me.local);
       setDeviceName(me.phone ?? "computer");
       void loadFonts();
+      await loadSettings();
       await follow();
       setWay("in");
     } catch (err) {

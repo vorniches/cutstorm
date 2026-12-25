@@ -1,7 +1,7 @@
 /** What the buttons of the editor do. */
 import { gesture, currentOutput, edit, editOutput, notify, report, set, useEditor, type View } from "../project/store";
 import {
-  addOutput, addSource, duplicateClip, keepParts, MIN_CLIP, moveClip, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
+  addOutput, addSource, duplicateClip, keepParts, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
   split, trim,
 } from "../project/ops";
 import { addFiles, evenOutNew, placeLater, sendUploads, take, watchMedia, type Taken } from "../project/media";
@@ -9,6 +9,7 @@ import { clipAt, placeOutput, sourceTime, transcriptOf, type Placed } from "../p
 import { getMedia, speechOf } from "../project/api";
 import { player, usePlayer } from "../project/player";
 import { addressOf, closeProject, startProject } from "../project/save";
+import { useSettings } from "../project/settings";
 import type { Clip, Media, Output } from "../project/types";
 
 const state = useEditor.getState;
@@ -40,7 +41,7 @@ function wholeVideo(): void {
   if (first) return set({ outputId: first.id });
   const clips = project.sources.filter((s) => media[s.media_id]).map((s) => newClip(s.media_id, 0, media[s.media_id].duration));
   if (!clips.length) return;
-  const output = newOutput(project, project.name, clips, media, shapeOf(media[clips[0].media_id]));
+  const output = newOutput(project, project.name, clips, media, shapeOf(media[clips[0].media_id]), useSettings.getState().look);
   edit((p) => addOutput(p, output));
   set({ outputId: output.id });
 }
@@ -68,7 +69,7 @@ function begin(taken: Taken[]): void {
   if (taken.length > 1) {
     const ready = taken.filter((t) => t.media) as (Taken & { media: Media })[];
     const clips = ready.map((t) => newClip(t.id, 0, t.media.duration));
-    const output = { ...newOutput(project, project.name, clips, media as Record<string, Media>, shapeOf(ready[0]?.media)), even_volume: true };
+    const output = { ...newOutput(project, project.name, clips, media as Record<string, Media>, shapeOf(ready[0]?.media), useSettings.getState().look), even_volume: true };
     project = addOutput(project, output);
     for (const t of taken) if (!t.media) placeLater.set(t.id, output.id);
   }
@@ -179,7 +180,7 @@ export function makeShort(from: number, to: number): void {
   const a = Math.max(0, snapToWords(words, Math.min(from, to), 0.3));
   const b = Math.min(media[sourceId].duration, snapToWords(words, Math.max(from, to), 0.3));
   if (b - a < MIN_CLIP) return notify("That is too short for a clip. Let the video play a little longer.");
-  const output = newOutput(project, `Short ${project.outputs.length + 1}`, [newClip(sourceId, a, b)], media, "9:16");
+  const output = newOutput(project, nameFor(project, words, a, b), [newClip(sourceId, a, b)], media, "9:16", useSettings.getState().look);
   const done = gesture();
   edit((p) => addOutput(p, output));
   done();

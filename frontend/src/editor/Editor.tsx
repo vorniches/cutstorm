@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import logoUrl from "../assets/lockup.png";
 import { currentOutput, edit, editOutput, redo, set, undo, useEditor, type Panel, type View } from "../project/store";
+import { followExports } from "../project/exports";
 import { editHere } from "../project/save";
 import { report } from "../project/store";
 import { go, goHome } from "./actions";
@@ -59,6 +60,8 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   const marking = useMarking();
   const [folded, setFolded] = useState(false);
   useKeys(marking);
+  const id = useEditor((s) => s.project!.id);
+  useEffect(() => followExports(id), [id]);
 
   // The panels of a wide window are tabs: one is always open.
   const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound"];
@@ -90,7 +93,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
       <EditedElsewhere />
       {!wide && saving === "offline" && <div className="banner warn" data-testid="saving" data-state={saving}>No connection to the computer. Your changes are kept here.</div>}
 
-      {view === "export" ? <Exports chosen={null} /> : <>
+      {view === "export" ? <Exports /> : <>
         {wide && (
           <aside className="left">
             <Uploads />

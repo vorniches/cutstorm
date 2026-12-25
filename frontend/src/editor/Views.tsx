@@ -7,6 +7,7 @@ import { currentOutput, edit, editOutput, gesture, set, useEditor } from "../pro
 import { durationOf, placeOutput, transcriptOf } from "../project/timeline";
 import type { Media, Output } from "../project/types";
 import { addMedia, addMore, copyClip, deleteClip, go, known, makeShort, moveBy, splitHere, trimToHere } from "./actions";
+import { ExportOne } from "./Exports";
 import { LinkImport } from "./Home";
 import { usePlaced } from "./Stage";
 import { Strip, Thumb, type Mark } from "./Strip";
@@ -135,30 +136,38 @@ export function MarkButton({ marking }: { marking: ReturnType<typeof useMarking>
 
 export function OutputList({ onOpen }: { onOpen: (id: string) => void }) {
   const project = useEditor((s) => s.project)!;
-  const { outputId, media, view } = useEditor();
+  const { outputId, media, view, editedOn } = useEditor();
   return (
     <ul className="outputs" data-testid="outputs">
       {project.outputs.map((o) => {
         const m = o.clips[0] && media[o.clips[0].media_id];
+        const active = o.id === outputId;
+        const about = <small>{length(durationOf(placeOutput(o, media as Record<string, Media>)))}{o.clips.length > 1 && `, ${o.clips.length} clips`}</small>;
         return (
-          <li key={o.id} className={o.id === outputId ? "active" : ""} data-testid="output">
-            <button type="button" className="output" onClick={() => {
-              if (view === "cut" && o.id !== outputId && o.clips[0]) {
+          <li key={o.id} className={active ? "active" : ""} data-testid="output">
+            <button type="button" className="output" aria-label={active ? `Edit ${o.name}` : undefined} onClick={() => {
+              if (view === "cut" && !active && o.clips[0]) {
                 set({ outputId: o.id, sourceId: o.clips[0].media_id });
                 requestAnimationFrame(() => player.seek(o.clips[0].in_sec));
               } else onOpen(o.id);
             }}>
               {m && !m.is_audio_only ? <Thumb m={m} t={o.clips[0].in_sec} style={{ width: 36, height: 48 }} /> : <div className="thumb" style={{ width: 36, height: 48 }} />}
-              <span><b className="cut-off">{o.name}</b><small>{length(durationOf(placeOutput(o, media as Record<string, Media>)))}{o.clips.length > 1 && `, ${o.clips.length} clips`}</small></span>
+              {!active && <span><b className="cut-off">{o.name}</b>{about}</span>}
             </button>
-            {o.id === outputId && <>
-              {view === "cut" && <button type="button" className="icon" onClick={() => onOpen(o.id)} aria-label="Edit this video" data-testid="open-output"><Icon name="edit" size={18} /></button>}
-              <button type="button" className="icon" onClick={() => edit((p) => duplicateOutput(p, o.id))} aria-label="Copy this video" data-testid="copy-output"><Icon name="copy" size={18} /></button>
-              <button type="button" className="icon" onClick={() => {
+            {active && (
+              <label className="rename"><input value={o.name} maxLength={200} disabled={!!editedOn} aria-label="Name of the video" data-testid="rename-output"
+                onChange={(e) => editOutput((x) => ({ ...x, name: e.target.value }), o.id)}
+                onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />{about}</label>
+            )}
+            <ExportOne output={o} />
+            {active && <div className="output-tools">
+              {view === "cut" && <button type="button" className="text" onClick={() => onOpen(o.id)} data-testid="open-output"><Icon name="edit" size={16} />Edit</button>}
+              <button type="button" className="text" disabled={!!editedOn} onClick={() => edit((p) => duplicateOutput(p, o.id))} data-testid="copy-output"><Icon name="copy" size={16} />Copy</button>
+              <button type="button" className="text" disabled={!!editedOn} onClick={() => {
                 edit((p) => removeOutput(p, o.id));
                 set({ outputId: useEditor.getState().project!.outputs[0]?.id ?? null });
-              }} aria-label="Delete this video" data-testid="delete-output"><Icon name="trash" size={18} /></button>
-            </>}
+              }} data-testid="delete-output"><Icon name="trash" size={16} />Delete</button>
+            </div>}
           </li>
         );
       })}

@@ -1,6 +1,6 @@
 /** Edits of a project: each takes one and returns a changed copy. */
 import type { AspectPreset, CanvasConfig, Segment, Style, Word } from "../captions/types";
-import { newId, type Captions, type Clip, type Media, type Output, type Project, type Track } from "./types";
+import { newId, type Captions, type Clip, type Look, type Media, type Output, type Project, type Track } from "./types";
 
 export const MIN_CLIP = 0.1;
 
@@ -31,17 +31,26 @@ export function newClip(media: string, in_sec: number, out_sec: number, volume =
   return { id: newId(), media_id: media, in_sec, out_sec, volume, frame: null };
 }
 
-/** An output that looks like the last one of the project. */
-export function newOutput(project: Project, name: string, clips: Clip[], media: Record<string, Media>, preset: AspectPreset): Output {
+/** All of one video, in its own shape: made by opening Edit, not by cutting. */
+function isWhole(o: Output, media: Record<string, Media>): boolean {
+  const m = o.clips.length === 1 ? media[o.clips[0].media_id] : undefined;
+  return !!m && o.clips[0].out_sec - o.clips[0].in_sec > m.duration - 0.1 && o.canvas.mode === "preset" && o.canvas.preset === shapeOf(m);
+}
+
+/** An output that looks like the last one of the project, or as new projects should. */
+export function newOutput(
+  project: Project, name: string, clips: Clip[], media: Record<string, Media>, preset: AspectPreset, look: Look | null = null,
+): Output {
   const like = project.outputs[project.outputs.length - 1];
+  const shaped = like && !isWhole(like, media) ? like : look;
   const sound = clips[0] && media[clips[0].media_id]?.is_audio_only;
-  const captions: Captions = like
-    ? { ...like.captions, track: "clips" }
+  const captions: Captions = like ?? look
+    ? { ...(like ?? look)!.captions, track: "clips" }
     : { enabled: true, track: "clips", style: defaultStyle, position: { x_pct: 8, y_pct: 68 }, size: { w_pct: 84, h_pct: 12 } };
   return {
     id: newId(), name, clips, captions,
-    canvas: like?.canvas ?? canvasOf(sound ? "9:16" : preset, sound ? "#00B140" : "#000000"),
-    tracks: [], source_volume: like?.source_volume ?? 1, loop: false, watermark: like?.watermark ?? true, even_volume: false,
+    canvas: (sound ? like : shaped)?.canvas ?? canvasOf(sound ? "9:16" : preset, sound ? "#00B140" : "#000000"),
+    tracks: [], source_volume: like?.source_volume ?? 1, loop: false, watermark: (like ?? look)?.watermark ?? true, even_volume: false,
   };
 }
 
@@ -81,6 +90,22 @@ export function duplicateOutput(p: Project, id: string): Project {
   if (at < 0) return p;
   const copy = { ...p.outputs[at], id: newId(), name: `${p.outputs[at].name} copy` };
   return { ...p, outputs: [...p.outputs.slice(0, at + 1), copy, ...p.outputs.slice(at + 1)] };
+}
+
+/** "Short 3", or the first words said in it. */
+export function nameFor(project: Project, words: Segment[], from: number, to: number): string {
+  const said = words.flatMap((s) => (s.words?.length ? s.words : [s])).filter((w) => (w.start + w.end) / 2 > from && (w.start + w.end) / 2 < to);
+  let name = "";
+  for (const t of said.map((w) => w.text.trim()).join(" ").split(/\s+/)) {
+    if ((name + t).length > 40) break;
+    name += `${name && " "}${t}`;
+  }
+  name = name.replace(/[\s.,:;!?…–-]+$/, "");
+  const taken = new Set(project.outputs.map((o) => o.name));
+  if (name && !taken.has(name)) return name;
+  let n = project.outputs.length + 1;
+  while (taken.has(`Short ${n}`)) n++;
+  return `Short ${n}`;
 }
 
 /** Give every output the format and captions of one. */

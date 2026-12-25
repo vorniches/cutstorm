@@ -77,6 +77,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] GIF export with Low / Medium / High quality presets
     - [x] Live progress over WebSocket
     - [x] Hardware H.264 encoding on Apple silicon (native run)
+    - [x] One press on a short exports and saves it, in the format chosen last time
     - [x] Several videos in one go, saved one by one or as a ZIP
     - [x] Exports queue up and render one at a time; a running or waiting one can be cancelled
     - [ ] SRT / VTT sidecar download
@@ -208,6 +209,7 @@ Data layout:
 ├── outputs/    # rendered MP4s and GIFs, timeline thumbnails
 ├── projects/   # one JSON file per project: its clips, formats, captions
 ├── models/     # cached Whisper + wav2vec2 weights
+├── settings.json # export format and the look new projects start with
 └── phones.json # paired phones
 ```
 
