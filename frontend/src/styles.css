@@ -1,7 +1,7 @@
 /* A cutting room: dark neutral greys, small quiet type, panels parted by dark
  * seams, so that the picture is the only bright thing. Pages sit at the bottom of
  * a wide window. Colour has a meaning: acid yellow is the playhead, what is chosen and
- * what is being marked; blue is picture and green is sound on the strip. */
+ * what is being marked; blue is picture, violet is what lies over it and green is sound on the strip. */
 @font-face { font-family: "Roboto UI"; font-weight: 100 900; font-stretch: 75% 100%; font-display: swap; src: url("./assets/fonts/roboto.woff2") format("woff2"); }
 
 :root {
@@ -25,6 +25,7 @@
 
   --signal: #d9f224;
   --picture: #4a7fae;
+  --insert: #4b4470;
   --sound: #203c32;
   --wave: #67b391;
   --warning: #e0a34a;
@@ -106,6 +107,8 @@ div.hint span { flex: 1; }
 .choice button { border-radius: 3px; }
 .choice button.active { background: var(--control-hover); color: #fff; }
 .tabs button { border-radius: 0; min-height: 34px; padding: 0 4px; }
+/* All seven have to fit the panel. */
+.tabs button:first-child:nth-last-child(n+7), .tabs button:first-child:nth-last-child(n+7) ~ button { padding: 0 2px; font-size: 12px; }
 .tabs button.active { color: #fff; box-shadow: inset 0 -2px 0 var(--signal); }
 
 .toggle { flex-direction: row; align-items: center; justify-content: space-between; min-height: 30px; cursor: pointer; }
@@ -171,6 +174,9 @@ div.hint span { flex: 1; }
 .live { position: absolute; transform-origin: 0 0; pointer-events: none; }
 .live iframe { width: 100%; height: 100%; border: 0; display: block; }
 .mover { cursor: move; touch-action: none; }
+.inserts, .inserts > div, .insert-back { position: absolute; inset: 0; pointer-events: none; }
+.inserts img, .inserts video { position: absolute; max-width: none; object-fit: fill; }
+.insert-frame { position: absolute; box-shadow: inset 0 0 0 1.5px var(--signal); }
 .stage-note { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; color: var(--fg-muted); }
 .target { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
 .overlay { position: absolute; display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; pointer-events: auto; }
@@ -229,6 +235,18 @@ div.hint span { flex: 1; }
 .zoom { position: absolute; right: 0; top: 4px; display: flex; background: var(--stage); z-index: 5; border-radius: var(--radius); }
 .narrow .zoom { display: none; }
 .zoom button { width: 26px; min-height: 22px; padding: 0; background: transparent; color: var(--fg-muted); }
+.insert-row { position: relative; height: 26px; margin-top: 4px; }
+.insert-bar { position: absolute; top: 0; bottom: 0; cursor: grab; }
+.insert-bar > div:first-child { position: absolute; inset: 0 1px 0 0; display: flex; align-items: center; gap: 5px; overflow: hidden; background: var(--insert); border-radius: var(--radius); font-size: 11px; }
+.insert-bar img, .insert-bar .thumb { width: 34px; height: 100%; object-fit: cover; flex: none; pointer-events: none; }
+.insert-bar.selected { z-index: 2; }
+.insert-bar.selected > div:first-child { box-shadow: inset 0 0 0 2px var(--signal); }
+.insert-bar .handle { width: 28px; }
+.insert-bar.check > div:first-child, .effect-mark.check { background: var(--warning); color: #1c1c1f; }
+.effect-row { position: relative; height: 22px; margin-top: 4px; }
+.effect-mark { position: absolute; top: 0; min-height: 0; width: 22px; height: 22px; padding: 0; border-left: 2px solid var(--wave); border-radius: 0 var(--radius) var(--radius) 0; background: var(--sound); cursor: grab; }
+.narrow .effect-mark { min-height: 0; }
+.effect-mark.selected { z-index: 2; box-shadow: 0 0 0 2px var(--signal); }
 .sounds { margin-top: 4px; display: grid; gap: 3px; max-height: 108px; overflow-y: auto; }
 .sound-row { position: relative; height: 24px; }
 .sound-row .bar { position: absolute; top: 0; bottom: 0; background: var(--sound); border-radius: var(--radius); overflow: hidden; }
@@ -292,6 +310,10 @@ div.hint span { flex: 1; }
 .take small, .take time { color: var(--fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
 .take.active { background: var(--surface-2); color: #fff; box-shadow: inset 2px 0 0 var(--signal); }
 .narrow .take { min-height: 44px; }
+.take .word { flex: 0 1 auto; max-width: 90px; }
+.to-check, .check-note { color: var(--warning) !important; }
+.add-row > * { flex: 1; }
+.chosen { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 
 .words { display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 100%; }
 .word-list { flex: 1; overflow-y: auto; min-height: 0; }

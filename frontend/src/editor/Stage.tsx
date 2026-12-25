@@ -4,11 +4,13 @@ import { boxStyle, CaptionText, segmentAt } from "../captions/CaptionBox";
 import type { CustomCrop, Position, Size } from "../captions/types";
 import { player, usePlayer } from "../project/player";
 import { useUploads } from "../project/media";
-import { currentOutput, editOutput, gesture, set, useEditor } from "../project/store";
+import { currentOutput, editOutput, set, useEditor } from "../project/store";
 import { changeClip } from "../project/ops";
 import { frameOf, outputCaptions, placeOutput, pictureOf, targetSize, type Placed, type ShownSegment } from "../project/timeline";
 import type { Clip, Media, Output } from "../project/types";
 import { chosenClip } from "./actions";
+import { follow } from "./follow";
+import { InsertLayer, InsertMover, useLayer } from "./Inserts";
 import { LiveFrame } from "./Live";
 import { Watermark } from "./Watermark";
 import { clock, Icon } from "./ui";
@@ -41,6 +43,7 @@ export function Stage() {
   const uploads = useUploads();
   const placed = usePlaced();
   const cutting = view === "cut";
+  const { inserts, effects } = useLayer(cutting ? null : output, placed);
   const cropping = !cutting && panel === "frame" && output?.canvas.mode === "custom";
   const canvas = cutting || cropping || !output ? { ...SOURCE_CANVAS, bg_color: placed[0] && media[placed[0].clip.media_id]?.is_audio_only ? "#00B140" : output?.canvas.bg_color ?? "#000000" } : output.canvas;
 
@@ -60,9 +63,9 @@ export function Stage() {
   const volume = cutting ? 1 : output?.source_volume;
   const canvasKey = JSON.stringify(canvas);
   useEffect(() => {
-    player.setPlan({ placed, media, sources, canvas, tracks: tracks ?? [], sourceVolume: volume ?? 1 });
+    player.setPlan({ placed, media, sources, canvas, tracks: tracks ?? [], sourceVolume: volume ?? 1, effects });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placed, media, sources, canvasKey, tracks, volume]);
+  }, [placed, media, sources, canvasKey, tracks, volume, effects]);
 
   const first = placed[0] ? media[placed[0].clip.media_id] ?? undefined : undefined;
   const [tw, th] = targetSize(canvas, first);
@@ -80,8 +83,10 @@ export function Stage() {
       <div className="stage" style={{ width: tw * scale, height: th * scale, background: canvas.bg_color }} data-target={`${tw}x${th}`}>
         <div className="picture" ref={picture} />
         {!cutting && <LiveFrame placed={placed} canvas={canvas} target={[tw, th]} scale={scale} />}
+        {!cutting && !cropping && <InsertLayer shown={inserts} target={[tw, th]} background={canvas.bg_color} />}
         <div className="touch" onClick={() => player.toggle()} data-testid="stage-touch" />
         {!cutting && panel === "frame" && !cropping && output && <Mover output={output} target={[tw, th]} scale={scale} />}
+        {!cutting && panel === "inserts" && <InsertMover shown={inserts} target={[tw, th]} scale={scale} />}
         {cropping && <Cropper crop={output!.canvas.custom} />}
         {!cropping && !cutting && output && (
           <div className="target" style={{ width: tw, height: th, transform: `scale(${scale})` }}>
@@ -102,30 +107,6 @@ export function Stage() {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
-
-function follow(e: React.PointerEvent, move: (dx: number, dy: number) => void, tap?: () => void): void {
-  e.stopPropagation();
-  const target = e.currentTarget as HTMLElement;
-  target.setPointerCapture(e.pointerId);
-  const [x, y] = [e.clientX, e.clientY];
-  let moved = false;
-  const done = gesture();
-  const onMove = (m: PointerEvent) => {
-    if (!moved && Math.hypot(m.clientX - x, m.clientY - y) < 5) return;
-    moved = true;
-    move(m.clientX - x, m.clientY - y);
-  };
-  const onUp = (u: PointerEvent) => {
-    target.removeEventListener("pointermove", onMove);
-    target.removeEventListener("pointerup", onUp);
-    target.removeEventListener("pointercancel", onUp);
-    done();
-    if (!moved && u.type === "pointerup") tap?.();
-  };
-  target.addEventListener("pointermove", onMove);
-  target.addEventListener("pointerup", onUp);
-  target.addEventListener("pointercancel", onUp);
-}
 
 const CORNERS = [["tl", -1, -1], ["tr", 1, -1], ["bl", -1, 1], ["br", 1, 1]] as const;
 

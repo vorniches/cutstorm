@@ -306,6 +306,14 @@ def test_a_save_repeated_after_a_lost_answer_is_one_save(client, data):
     assert save(client, {**body, "save_id": "s2"}).status_code == 409
 
 
+def test_a_project_can_be_read_changed_and_sent_back(client, data):
+    video = media(data, "a" * 16, *colour("red"))
+    save(client, {**project([{"id": OUT1, "clips": [clip(video, 0, 1)]}]), "save_id": "s1"})
+    read = client.get(f"/api/projects/{PROJECT}").json()["project"]
+    assert save(client, {**read, "name": "changed"}, base=read["revision"]).json()["revision"] == 2
+    assert client.get(f"/api/projects/{PROJECT}").json()["project"]["name"] == "changed"
+
+
 def test_an_export_knows_when_it_is_out_of_date(client, data):
     video = media(data, "a" * 16, *colour("red"))
     body = project([{"id": OUT1, "clips": [clip(video, 0, 1)]}])

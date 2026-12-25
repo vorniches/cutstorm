@@ -27,7 +27,7 @@ test("everything fits and can be touched", async ({ page }) => {
   await check("edit");
   const stage = (await page.locator(".stage").boundingBox())!;
   expect(stage.width).toBeGreaterThan(isPhone(page) ? 300 : 700);
-  for (const name of ["words", "captions", "frame", "sound", "pauses"] as const) {
+  for (const name of ["words", "captions", "frame", "sound", "inserts", "takes", "pauses"] as const) {
     await panel(page, name);
     await check(name);
   }

@@ -8,7 +8,7 @@ import { Icon } from "./ui";
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const KEYS: [string, string][] = [
   ["Space or K", "Play and pause"], ["J and L", "5 seconds back and forward"], ["Left and Right", "One frame"], ["Home and End", "Beginning and end"],
-  ["I and O", "Cut: start and end a clip. Edit: trim to the playhead"], ["S or Enter", "Split"], ["Delete", "Delete the clip"],
+  ["I and O", "Cut: start and end a clip. Edit: trim to the playhead"], ["S or Enter", "Split"], ["Delete", "Delete the clip or the insert"],
   [`${mac ? "Cmd" : "Ctrl"} Z`, "Undo, with Shift redo"], ["Wheel", "Zoom the timeline"],
 ];
 

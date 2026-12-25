@@ -69,6 +69,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Remove pauses (threshold + padding)
     - [x] Takes: read a line as often as you like, even in one file, and pick the reading by ear
     - [x] Sound from a separate microphone, put in time with the camera automatically
+    - [x] Pictures and videos over the clips, and sound effects, pinned to the words they belong to
     - [x] Mix any number of extra audio tracks (voiceover, music, effects), each with its own volume and its own subtitles
     - [x] Loop a clip for the length of an audio track (Coub-style)
 - [x] **Use your phone**
@@ -96,7 +97,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Change the settings of a live page and see them in the paused video at once
     - [x] Presets for style, placement and canvas (`shorts`: 9:16 karaoke)
 
-Not in scope: AI clip picking, several people in one project at once, AI avatars or dubbing, several layers of video. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
+Not in scope: AI clip picking, several people in one project at once, AI avatars or dubbing, more than one track of clips. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
 
 ## Install
 
@@ -257,6 +258,34 @@ Through the API: upload the sound to `POST /api/extra-audio`, ask `POST /api/med
 
 A time of the video plus `offset` is the same moment of the track. The words of a linked track in `track_segments` are in the time of the video.
 
+### Inserts and sound effects
+
+A picture or a video can lie over the clips, and a short sound can be heard at a moment. In Edit, open Inserts, put the playhead on a word and add the file. Drag it along the strip, pull its ends, and drag it over the video to move it.
+
+An insert is pinned to a moment of a clip, not to a time of the finished video. Trimming, splitting and moving clips leave it on its words. When the clip gets another take, or its live page gets another text, the insert goes to the same words there. If a word is not said in the new take, the place is a guess and the insert is marked "check". When its words are cut away, it is not seen until they come back.
+
+In the project file they belong to an output, next to its `clips`:
+
+```json
+{
+  "inserts": [{
+    "id": "i1", "media_id": "<picture or video>", "name": "The letter",
+    "start": {"clip": "c4", "at": 12.4}, "end": {"clip": "c5", "at": 3.1},
+    "mode": "fit", "size": 1, "x": 50, "y": 50, "backdrop": true, "in_sec": 0, "volume": 0
+  }],
+  "effects": [{"id": "e1", "track_id": "<extra_audio_id>", "at": {"clip": "c4", "at": 12.4}, "lead": 0.32, "volume": 1}]
+}
+```
+
+- `at` is a time in the file of the clip, like its `in_sec`.
+- `end` is a moment too, or a number of seconds, or `"next"`: until the next insert starts, or the video ends. An end that is gone or comes before the start counts as the end of the clip the insert starts in.
+- `size` 1 fits the whole picture into the frame (`"fit"`) or fills the frame (`"fill"`). `x` and `y` go from 0 (left, top) to 100 (right, bottom).
+- `backdrop` hides the clips around the picture. A video starts at `in_sec`, is silent unless it has a `volume`, and holds its last frame if it is too short.
+- Where inserts overlap, the one that starts later is on top. Captions are above all of them.
+- An effect starts `lead` seconds before its moment, so that the hit of the sound falls on it. The editor finds the loudest place by itself.
+
+Pictures are sent to `POST /api/pictures` (form field `file`), videos are uploaded like any other, a live page can be an insert as well, and sounds go to `POST /api/extra-audio`. Files used only as inserts need not be in `sources`. A clip that repeats for the length of a sound cannot have inserts.
+
 ### Timing a known text
 
 When the words of a recording are known, for example a voice-over read from a script, they can be timed without transcribing. Upload the recording to `POST /api/extra-audio` (form field `file`), then call `POST /api/transcribe-extra` with the form fields:
@@ -319,7 +348,7 @@ Progress flows over `/ws/progress/{job_id}`. Long operations (download, transcri
 They're cloud SaaS — faster to set up and more polished, but your footage goes to their servers and you pay a monthly subscription for any real use. Cut/Storm runs locally, has no account, and costs nothing beyond electricity.
 
 **How is this different from Kdenlive / DaVinci Resolve?**
-Those are full NLEs with timelines, layers, keyframes, and colour grading. Cut/Storm has one row of clips, captions and sound under it. If you need layers, use an NLE.
+Those are full NLEs with timelines, layers, keyframes, and colour grading. Cut/Storm has one row of clips, with captions, inserts and sound that follow it. If you need more than that, use an NLE.
 
 **Does Whisper really run on my machine?**
 Yes. Models download from Hugging Face on first use and live in `./data/models/`. After that you can run without internet access.

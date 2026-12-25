@@ -125,3 +125,23 @@ test("the page is not over the video while it plays", async ({ page }) => {
   await page.getByTestId("play").click();
   await expect(page.getByTestId("live-frame")).toHaveAttribute("data-shown", "true");
 });
+
+test("all tabs fit the panel", async ({ page }) => {
+  test.skip(isPhone(page), "a phone has no tabs");
+  await open(page);
+  const [needs, has] = await page.locator(".tabs").evaluate((e) => [e.scrollWidth, e.clientWidth]);
+  expect(needs).toBeLessThanOrEqual(has);
+});
+
+test("a new line takes the inserts of the clip to the same words", async ({ page }) => {
+  await open(page);
+  const p = await saved(page);
+  p.outputs[0].inserts = [{ id: "i", media_id: p.sources[1].media_id, start: { clip: "a", at: 0.4 }, end: { clip: "a", at: 0.7 } }];
+  expect((await page.request.put(`/api/projects/${p.id}`, { data: { base_revision: p.revision, project: p } })).ok()).toBe(true);
+  await page.reload();
+  await panel(page, "settings");
+  await page.getByTestId("setting-line").fill("Now, one two.");
+  await expect(page.getByTestId("redraw")).toHaveCount(1);
+  await drawn(page);
+  expect((await saved(page)).outputs[0].inserts[0]).toMatchObject({ start: { clip: "a", at: 0.8 }, end: { clip: "a", at: 1.1 }, check: false });
+});

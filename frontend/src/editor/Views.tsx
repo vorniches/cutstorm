@@ -11,6 +11,7 @@ import { ExportOne } from "./Exports";
 import { holdAndMove } from "./hold";
 import { LinkImport } from "./Home";
 import { usePlaced } from "./Stage";
+import { useLayer } from "./Inserts";
 import { Strip, Thumb, type Mark } from "./Strip";
 import { clock, FileButton, Icon, length, Sure, Tool } from "./ui";
 
@@ -266,6 +267,7 @@ export function EditStrip({ centred, showSound }: { centred: boolean; showSound:
   const output = useEditor(currentOutput);
   const { media, clipId, transcripts, editedOn } = useEditor();
   const placed = usePlaced();
+  const layer = useLayer(output, placed);
   const drag = useTrim((id, edge, at, pixel) => {
     const o = currentOutput(useEditor.getState())!;
     const clip = o.clips.find((c) => c.id === id)!;
@@ -281,10 +283,10 @@ export function EditStrip({ centred, showSound }: { centred: boolean; showSound:
   }));
   if (!output) return null;
   return (
-    <Strip placed={placed} media={media} centred={centred} selected={output.loop ? null : clipId} onSelect={(id) => set({ clipId: id })} {...drag}
+    <Strip placed={placed} media={media} centred={centred} selected={output.loop ? null : clipId} onSelect={(id) => set({ clipId: id, itemId: null })} {...drag} layer={layer}
       onMove={output.loop || output.clips.length < 2 || editedOn ? undefined : (id, to) => {
         editOutput((o) => moveClip(o, id, to));
-        set({ clipId: id });
+        set({ clipId: id, itemId: null });
         requestAnimationFrame(() => {
           const p = placeOutput(currentOutput(useEditor.getState())!, known()).find((x) => x.clip.id === id);
           if (p) player.seek(p.start);
@@ -309,6 +311,7 @@ export function EditTools({ panels }: { panels: boolean }) {
         <Tool icon="text" label="Captions" onClick={tab("captions")} active={panel === "captions"} disabled={none} />
         <Tool icon="words" label="Words" onClick={tab("words")} active={panel === "words"} disabled={none} />
         <Tool icon="sound" label="Sound" onClick={tab("sound")} active={panel === "sound"} disabled={none} />
+        <Tool icon="inserts" label="Inserts" onClick={tab("inserts")} active={panel === "inserts"} disabled={none} />
         <Tool icon="takes" label="Takes" onClick={tab("takes")} active={panel === "takes"} disabled={none} />
         {live && <Tool icon="settings" label="Settings" onClick={tab("settings")} active={panel === "settings"} disabled={none} />}
       </>}

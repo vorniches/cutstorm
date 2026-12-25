@@ -6,7 +6,9 @@ import { player, usePlayer } from "../project/player";
 import { useUploads } from "../project/media";
 import type { Placed } from "../project/timeline";
 import type { Media, Output, Source, Track } from "../project/types";
+import type { Layer } from "./actions";
 import { holdAndMove } from "./hold";
+import { InsertRow } from "./Inserts";
 import { clock, Icon } from "./ui";
 
 const HEIGHT = 56;
@@ -29,7 +31,8 @@ type Props = {
   marks?: Mark[];
   /** Start of a part that has no end yet. */
   open?: number | null;
-  rows?: ReactNode;
+  /** What lies over the clips. */
+  layer?: Layer;
   output?: Output;
   source?: (mediaId: string) => Source | undefined;
   showSound?: boolean;
@@ -269,7 +272,7 @@ export function Strip(props: Props) {
     <div className={`strip${centred ? " centred" : ""}${lift ? " sorting" : ""}`} data-testid="strip">
       <div className="strip-scroll" ref={box} onScroll={onScroll} onPointerDown={scrub}
         onClick={(e) => {
-          const on = (e.target as HTMLElement).closest("[data-clip],.handle");
+          const on = (e.target as HTMLElement).closest("[data-clip],[data-item],.handle");
           if (centred) return !on && props.onSelect?.(null);
           // A tap on a wide window that has a touch screen too.
           if ((e.nativeEvent as PointerEvent).pointerType === "touch") player.seek(timeAt(e.clientX));
@@ -313,13 +316,15 @@ export function Strip(props: Props) {
             ))}
             {props.open != null && <OpenMark from={props.open} pps={pps} pad={pad} />}
           </div>
+          {props.layer && <InsertRow layer={props.layer} pps={pps} pad={pad} view={view} centred={centred}
+            shift={(t) => (dragged >= 0 && t >= placed[dragged].start ? shift : 0)} />}
           {props.showSound && props.output && (
             <Sounds output={props.output} placed={placed} media={media} source={props.source!} pps={pps} pad={pad} />
           )}
           {!centred && <Playhead pps={pps} pad={pad} />}
         </div>
       </div>
-      {centred && !lift && <div className="playhead fixed" />}
+      {centred && !lift && <div className="playhead fixed" style={{ height: 72 + (props.layer?.inserts.length ? 30 : 0) + (props.layer?.effects.length ? 26 : 0) }} />}
       {lift && <Sorting lift={lift} placed={placed} media={media} />}
       {centred && duration * pps > 2.5 * width && <Overview placed={placed} marks={marks} duration={duration} part={width / (duration * pps)} />}
       <div className="zoom">

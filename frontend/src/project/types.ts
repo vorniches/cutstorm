@@ -45,6 +45,39 @@ export type Captions = {
   size: Size;
 };
 
+/** A moment of a clip as a time in its source, so cutting around it does not move it. */
+export type Pin = { clip: string; at: number };
+
+/** A picture or a video over the clips. */
+export type Insert = {
+  id: string;
+  media_id: string;
+  name: string | null;
+  start: Pin;
+  /** A moment too, or when the next insert starts, or a number of seconds. */
+  end: Pin | "next" | number;
+  /** Where a video starts to play, and how loud it is. */
+  in_sec: number;
+  volume: number;
+  /** `size` 1 fills the frame or fits into it; x and y (0..100) share out the room that is left. */
+  mode: "fill" | "fit";
+  size: number;
+  x: number;
+  y: number;
+  /** The clips are not seen around it. */
+  backdrop: boolean;
+  /** Its word was missing in a new take: somebody should look where it is now. */
+  check: boolean;
+};
+
+/** A short sound at a moment of a clip. */
+export type Effect = {
+  id: string; track_id: string; name: string | null; duration: number | null; volume: number; at: Pin;
+  /** It starts this much earlier, so that its hit falls on the moment. */
+  lead: number;
+  check: boolean;
+};
+
 export type Output = {
   id: string;
   name: string;
@@ -56,6 +89,8 @@ export type Output = {
   loop: boolean;
   watermark: boolean;
   even_volume: boolean;
+  inserts: Insert[];
+  effects: Effect[];
 };
 
 export type Project = {
@@ -88,6 +123,8 @@ export type Media = {
   segments: Segment[];
   /** Only for files drawn from a page. */
   live?: Live | null;
+  /** Not a video: it has no length and is only shown over clips. */
+  picture?: boolean;
 };
 
 export type LiveSetting = {

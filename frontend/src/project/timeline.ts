@@ -1,7 +1,7 @@
 /** The same as backend/app/timeline.py, for the preview. Both are tested against
  * backend/tests/cases/timeline_cases.json. */
 import type { CanvasConfig, Segment, Word } from "../captions/types";
-import type { Clip, Frame, Media, Output, Project } from "./types";
+import type { Clip, Effect, Frame, Insert, Media, Output, Pin, Project } from "./types";
 
 export type Fps = [number, number];
 export type Placed = { clip: Clip; firstFrame: number; frames: number; start: number; end: number };
@@ -72,6 +72,73 @@ export function framed(
   const w = sw * scale;
   const h = sh * scale;
   return [(tw - w) * (w > tw ? x / 100 : 0.5), (th - h) * (h > th ? y / 100 : 0.5), w, h];
+}
+
+/** An insert on the timeline of the output. */
+export type Shown = { insert: Insert; firstFrame: number; frames: number; start: number; end: number };
+
+/** Finds pinned moments in the output. */
+class Pins {
+  private where = new Map<string, number>();
+  private total: number;
+  constructor(private placed: Placed[], private fps: Fps) {
+    placed.forEach((p, i) => !this.where.has(p.clip.id) && this.where.set(p.clip.id, i));
+    const last = placed[placed.length - 1];
+    this.total = last ? last.firstFrame + last.frames : 0;
+  }
+
+  private frames = (sec: number) => round((sec * this.fps[0]) / this.fps[1]);
+  private at(i: number): Placed {
+    return this.placed[i];
+  }
+  private frame(i: number, at: number): number {
+    const { clip, firstFrame, frames } = this.at(i);
+    return firstFrame + Math.min(frames, this.frames(Math.min(Math.max(at, clip.in_sec), clip.out_sec) - clip.in_sec));
+  }
+
+  inserts(list: Insert[]): Shown[] {
+    const found = list.flatMap((insert) => {
+      const i = this.where.get(insert.start.clip);
+      return i === undefined ? [] : [{ insert, i, first: this.frame(i, insert.start.at) }];
+    }).sort((a, b) => a.first - b.first);
+    return found.flatMap(({ insert, i, first }) => {
+      const { clip } = this.at(i);
+      const { start, end } = insert;
+      let last: number;
+      if (end === "next") last = found.find((f) => f.first > first)?.first ?? this.total;
+      else if (typeof end === "object") {
+        const j = this.where.get(end.clip) ?? -1;
+        // The clip it ended in is gone or was moved before this one.
+        last = j < i ? this.frame(i, clip.out_sec) : this.frame(j, end.at);
+      } else last = start.at < clip.out_sec ? first + this.frames(end - Math.max(0, clip.in_sec - start.at)) : first;
+      last = Math.min(last, this.total);
+      const time = (n: number) => (n * this.fps[1]) / this.fps[0];
+      return last > first ? [{ insert, firstFrame: first, frames: last - first, start: time(first), end: time(last) }] : [];
+    });
+  }
+
+  effects(list: Effect[]): { effect: Effect; start: number }[] {
+    return list.flatMap((effect) => {
+      const p = this.placed[this.where.get(effect.at.clip) ?? -1];
+      if (!p || effect.at.at < p.clip.in_sec || effect.at.at > p.clip.out_sec) return [];
+      return [{ effect, start: p.start + effect.at.at - p.clip.in_sec - effect.lead }];
+    });
+  }
+}
+
+/** The inserts in the order they are laid over each other. Of one that is partly cut away, the rest is shown. */
+export const placeInserts = (placed: Placed[], fps: Fps, inserts: Insert[]): Shown[] => new Pins(placed, fps).inserts(inserts);
+/** The effects that are heard, and when they start. That can be before the output does. */
+export const placeEffects = (placed: Placed[], fps: Fps, effects: Effect[]) => new Pins(placed, fps).effects(effects);
+
+/** Where an insert lands in the target. */
+export function laid(src: [number, number], target: [number, number], mode: "fill" | "fit", x: number, y: number, size: number): Rect {
+  const [sw, sh] = src;
+  const [tw, th] = target;
+  const scale = (mode === "fill" ? Math.max : Math.min)(tw / sw, th / sh) * size;
+  const w = sw * scale;
+  const h = sh * scale;
+  return [((tw - w) * x) / 100, ((th - h) * y) / 100, w, h];
 }
 
 // ---------- not shared with the server ----------
@@ -152,6 +219,13 @@ export const durationOf = (placed: Placed[]) => placed[placed.length - 1]?.end ?
 export function clipAt(placed: Placed[], t: number): number {
   const i = placed.findIndex((p) => t < p.end - 1e-6);
   return i < 0 ? placed.length - 1 : i;
+}
+
+/** The moment of a clip that is at `t`. On a cut, an end belongs to the clip before it. */
+export function pinAt(placed: Placed[], t: number, ends = false): Pin {
+  const i = ends ? placed.findIndex((p) => t <= p.end + 1e-6) : clipAt(placed, Math.max(0, t));
+  const p = placed[i < 0 ? placed.length - 1 : i];
+  return { clip: p.clip.id, at: sourceTime(p, t) };
 }
 
 export function sourceTime(p: Placed, t: number): number {

@@ -5,6 +5,8 @@ into the size and frame rate of the output, and the raw frames go through a pipe
 to the ffmpeg that encodes. So a hundred clips need no more memory than one, and
 every clip has exactly the frames `timeline.place` gave it.
 
+Inserts are laid onto the raw frames on their way through the pipe.
+
 The sound is put together beforehand, sample by sample, from the same places.
 """
 from __future__ import annotations
@@ -24,10 +26,11 @@ from . import canvas as canvas_mod, renderer, timeline
 from .canvas import hex_to_ffmpeg_color
 from .export_jobs import ExportJob
 from .ffmpeg_graph import audio_mix, to_sdr
+from .inserts import InsertLayer, fit_steps
 from .models import Canvas, Segment
-from .projects import Clip, Output, Project, Track
+from .projects import Clip, Effect, Output, Project, Track
 from .storage import find_export_file, find_extra_audio
-from .timeline import Placed
+from .timeline import Placed, Shown
 from .transcribe import ProbeInfo, probe
 from .video_codec import h264_args
 
@@ -70,16 +73,8 @@ def clip_filter(canvas: Canvas, clip: Clip, info: ProbeInfo, target: tuple[int, 
         mode = "fill"
         x, y = ANCHORS.get(canvas.crop_anchor, (50.0, 50.0))
 
-    left, top, sw, sh = timeline.framed((w, h), target, mode, x, y, zoom)
-    seen_w, seen_h = min(sw, target[0]), min(sh, target[1])
-    crop_w, crop_h = min(w, round(seen_w * w / sw)), min(h, round(seen_h * h / sh))
-    if (crop_w, crop_h) != (w, h):
-        steps.append(
-            f"crop={crop_w}:{crop_h}:{min(w - crop_w, round(max(0, -left) * w / sw))}"
-            f":{min(h - crop_h, round(max(0, -top) * h / sh))}:exact=1"
-        )
-    out_w, out_h = (min(t, max(2, round(v / 2) * 2)) for v, t in ((seen_w, target[0]), (seen_h, target[1])))
-    steps.append(f"scale={out_w}:{out_h}:out_color_matrix=bt709:out_range=tv")
+    fitted, (out_w, out_h) = fit_steps((w, h), timeline.framed((w, h), target, mode, x, y, zoom), target)
+    steps += fitted
     if (out_w, out_h) != target:
         steps.append(
             f"pad={target[0]}:{target[1]}:{(target[0] - out_w) // 2}:{(target[1] - out_h) // 2}"
@@ -93,8 +88,9 @@ class PictureFeed:
 
     def __init__(
         self, placed: list[Placed], media: dict[str, tuple[Path, ProbeInfo]], canvas: Canvas,
-        target: tuple[int, int], job: ExportJob, on_frames: Callable[[int], None],
+        target: tuple[int, int], job: ExportJob, on_frames: Callable[[int], None], layer: InsertLayer,
     ) -> None:
+        self.layer = layer
         self.placed, self.media, self.canvas, self.target = placed, media, canvas, target
         self.job, self.on_frames = job, on_frames
         self.error: Exception | None = None
@@ -121,6 +117,8 @@ class PictureFeed:
             pass  # the encoder stopped, and says why itself
         except Exception as exc:
             self.error = exc
+        finally:
+            self.layer.close()
 
     def _command(self, p: Placed) -> list[str]:
         path, info = self.media[p.clip.media_id]
@@ -147,7 +145,7 @@ class PictureFeed:
                     frame = proc.stdout.read(size)
                     if len(frame) < size:
                         break
-                    _write_all(pipe, frame)
+                    _write_all(pipe, self.layer.over(p.first_frame + written, frame))
                     last, written = frame, written + 1
             finally:
                 proc.stdout.close()
@@ -159,11 +157,11 @@ class PictureFeed:
                 err.seek(0)
                 raise RuntimeError(f"no picture in clip {p.clip.id}: {err.read().decode('utf-8', 'replace')[-500:]}")
         # The source can end a frame or two before its stated length.
-        for _ in range(p.frames - written):
-            _write_all(pipe, last)
+        for n in range(written, p.frames):
+            _write_all(pipe, self.layer.over(p.first_frame + n, last))
 
 
-def _write_all(pipe, data: bytes) -> None:
+def _write_all(pipe, data: bytes | np.ndarray) -> None:
     view = memoryview(data)
     while view:
         view = view[pipe.write(view):]
@@ -193,8 +191,11 @@ def _decode(path: Path, start: float, end: float, folder: Path, job: ExportJob) 
 def build_sound(
     placed: list[Placed], project: Project, output: Output,
     media: dict[str, tuple[Path, ProbeInfo]], folder: Path, job: ExportJob,
+    shown: list[Shown] = [], effects: list[tuple[Effect, float]] = [],
 ) -> Path | None:
-    """The sound of the clips with their linked tracks, as one raw file. None when there is none."""
+    """The sound of the clips with their linked tracks and of what is pinned to them, as one raw file.
+    None when there is none."""
+    over = [s for s in shown if s.insert.volume > 0 and media[s.insert.media_id][1].has_audio]
     span: dict[str, tuple[float, float]] = {}
     for p in placed:
         a, b = span.get(p.clip.media_id, (p.clip.in_sec, p.clip.out_sec))
@@ -215,8 +216,8 @@ def build_sound(
             if b > a:
                 # A track that starts later than the picture is silent until then.
                 late = round((a - start - t.offset) * RATE)
-                lanes[media_id].append((_decode(_track_file(t), a, b, folder, job), t.volume, late))
-    if not any(lanes.values()):
+                lanes[media_id].append((_decode(_track_file(t.id, t.name), a, b, folder, job), t.volume, late))
+    if not any(lanes.values()) and not over and not effects:
         return None
 
     out = folder / "sound.f32"
@@ -236,25 +237,52 @@ def build_sound(
             if fade and i + 1 < len(placed) and not timeline.continues(p.clip, placed[i + 1].clip):
                 mix[-fade:] *= ramp[::-1]
             mix.tofile(f)
+    if not over and not effects:
+        return out
+
+    whole = np.memmap(out, dtype=np.float32, mode="r+").reshape(-1, 2)
+
+    def add(samples: np.ndarray, at: int, volume: float) -> None:
+        samples = samples[max(0, -at):]
+        at = max(0, at)
+        part = whole[at:at + len(samples)]
+        part += samples[:len(part)].astype(np.float32) / 32768 * volume
+
+    for s in over:
+        i, fps = s.insert, placed[0].fps
+        samples = np.array(_decode(media[i.media_id][0], i.in_sec, i.in_sec + float(s.frames / fps), folder, job))
+        fade = min(FADE, len(samples) // 2)
+        if fade:
+            ramp = np.linspace(0, 1, fade)[:, None]
+            samples[:fade] = samples[:fade] * ramp
+            samples[-fade:] = samples[-fade:] * ramp[::-1]
+        add(samples, round(Fraction(s.first_frame) / fps * RATE), i.volume)
+    decoded: dict[str, np.ndarray] = {}
+    for e, start in effects:
+        if e.track_id not in decoded:
+            path = _track_file(e.track_id, e.name)
+            decoded[e.track_id] = _decode(path, 0, min(probe(path).duration + 0.1, len(whole) / RATE + e.lead), folder, job)
+        add(decoded[e.track_id], round(start * RATE), e.volume)
+    whole.flush()
     return out
 
 
-def _track_file(track: Track) -> Path:
-    path = find_extra_audio(track.id)
+def _track_file(track_id: str, name: str | None) -> Path:
+    path = find_extra_audio(track_id)
     if path is None:
-        raise MissingMedia(f"The audio track {track.name or track.id} is no longer on the server. Add it again.")
+        raise MissingMedia(f"The sound {name or track_id} is no longer on the server. Add it again.")
     return path
 
 
 def open_media(output: Output) -> dict[str, tuple[Path, ProbeInfo]]:
     media: dict[str, tuple[Path, ProbeInfo]] = {}
-    for clip in output.clips:
-        if clip.media_id in media:
+    for used in [*output.clips, *output.inserts]:
+        if used.media_id in media:
             continue
-        path = find_export_file(clip.media_id)
+        path = find_export_file(used.media_id)
         if path is None:
-            raise MissingMedia("A video used here is no longer on the server. Add it again.")
-        media[clip.media_id] = path, probe(path)
+            raise MissingMedia("A video or a picture used here is no longer on the server. Add it again.")
+        media[used.media_id] = path, probe(path)
     return media
 
 
@@ -270,8 +298,10 @@ def render(
     """Render an output of any number of clips into an mp4. Blocking."""
     media = open_media(output)
     clips = timeline.merged(output.clips)
-    fps = output_fps([info for _path, info in media.values()])
+    fps = output_fps([media[c.media_id][1] for c in clips])
     placed = timeline.place(clips, fps)
+    pins = timeline.Pins(output.clips, placed)
+    shown, effects = pins.inserts(output.inserts), pins.effects(output.effects)
     first = media[clips[0].media_id][1]
     canvas = output.canvas
     if first.is_audio_only and canvas.preset == "source":
@@ -288,9 +318,10 @@ def render(
     overlay = output.watermark or any(s.text.strip() for s in segments)
 
     with tempfile.TemporaryDirectory(prefix="cutstorm-export-") as tmp:
-        sound = build_sound(placed, project, output, media, Path(tmp), job)
+        sound = build_sound(placed, project, output, media, Path(tmp), job, shown, effects)
         report = (lambda n: None) if overlay else (lambda n: on_progress(min(99, n * 100 // frames)))
-        feed = PictureFeed(placed, media, canvas, target, job, report)
+        layer = InsertLayer(shown, media, canvas.bg_color, target, fps, job)
+        feed = PictureFeed(placed, media, canvas, target, job, report, layer)
         cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error",
                "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{target[0]}x{target[1]}",
                "-framerate", str(fps), "-i", f"pipe:{feed.read_fd}"]
@@ -301,7 +332,7 @@ def render(
         if sound is not None:
             cmd += ["-f", "f32le", "-ar", str(RATE), "-ac", "2", "-i", str(sound)]
             inputs += 1
-        extras = [(_track_file(t), t.volume) for t in output.tracks]
+        extras = [(_track_file(t.id, t.name), t.volume) for t in output.tracks]
         for path, _volume in extras:
             cmd += ["-i", str(path)]
         audio_chain, audio_args = audio_mix(

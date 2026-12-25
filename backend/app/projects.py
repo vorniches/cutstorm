@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -101,6 +101,49 @@ class Captions(BaseModel):
     size: Size = Field(default_factory=Size)
 
 
+class Pin(BaseModel):
+    """A moment of a clip as a time in its source, so cutting around it does not move it."""
+    clip: str = Field(min_length=1, max_length=64)
+    at: float = Field(ge=0.0)
+
+
+class Insert(BaseModel):
+    """A picture or a video over the clips."""
+    id: str = Field(min_length=1, max_length=64)
+    # Need not be one of the project's sources.
+    media_id: str = Field(pattern=ID)
+    name: str | None = None
+    start: Pin
+    # A moment too, or "next": when the next insert starts, or a number of seconds.
+    end: Pin | Literal["next"] | Annotated[float, Field(gt=0)]
+    # Where a video starts to play, and how loud it is.
+    in_sec: float = Field(default=0.0, ge=0.0)
+    volume: float = Field(default=0.0, ge=0.0, le=1.0)
+    # `size` 1 fills the frame or fits into it; `x`/`y` (0..100) share out the room that is
+    # left, or say which part of what overflows is seen.
+    mode: Literal["fill", "fit"] = "fit"
+    size: float = Field(default=1.0, ge=0.05, le=8.0)
+    x: float = Field(default=50.0, ge=0.0, le=100.0)
+    y: float = Field(default=50.0, ge=0.0, le=100.0)
+    # The clips are not seen around it.
+    backdrop: bool = True
+    # Its word was missing in a new take: somebody should look where it is now.
+    check: bool = False
+
+
+class Effect(BaseModel):
+    """A short sound at a moment of a clip."""
+    id: str = Field(min_length=1, max_length=64)
+    track_id: str = Field(pattern=ID)
+    name: str | None = None
+    duration: float | None = None
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    at: Pin
+    # The sound starts this much earlier, so that its hit falls on the moment.
+    lead: float = Field(default=0.0, ge=0.0)
+    check: bool = False
+
+
 class Output(BaseModel):
     id: str = Field(pattern=ID)
     name: str = Field(default="Video", max_length=200)
@@ -114,6 +157,9 @@ class Output(BaseModel):
     watermark: bool = True
     # New clips get the volume that makes them as loud as the others.
     even_volume: bool = False
+    # What lies over the clips. An item pinned to a clip that is not there is left out.
+    inserts: list[Insert] = Field(default_factory=list)
+    effects: list[Effect] = Field(default_factory=list)
 
 
 class Project(BaseModel):
@@ -191,7 +237,8 @@ def save(project: Project, base_revision: int) -> Project:
     """Write the project if nobody changed it since `base_revision`."""
     with projects_lock:
         current = load(project.id)
-        if current and project.save_id and current.save_id == project.save_id:
+        # Whoever read the project sends its save_id back with a change of their own.
+        if current and project.save_id and current.save_id == project.save_id and base_revision != current.revision:
             return current
         if (current.revision if current else 0) != base_revision:
             raise Conflict(project.id)
@@ -228,6 +275,8 @@ def references() -> tuple[set[str], set[str], set[str]]:
         for o in p.outputs:
             outputs.add(o.id)
             tracks.update(t.id for t in o.tracks)
+            media.update(i.media_id for i in o.inserts)
+            tracks.update(e.track_id for e in o.effects)
     return media, tracks, outputs
 
 
@@ -311,7 +360,7 @@ def to_state(project: Project) -> ProjectState | None:
     if len(project.outputs) != 1 or len(project.sources) != 1:
         return None
     output, source = project.outputs[0], project.sources[0]
-    if len(output.clips) != 1 or source.media_id != project.id:
+    if len(output.clips) != 1 or source.media_id != project.id or output.inserts or output.effects:
         return None
     clip = output.clips[0]
     if clip.frame is not None or clip.volume != 1.0 or clip.takes or not source.plain_sound(clip.in_sec):

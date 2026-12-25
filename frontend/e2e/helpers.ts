@@ -29,6 +29,9 @@ export const files = {
   microphone: () => made("microphone.wav", ...bursts, "-t", "14"),
   camera: () => made("camera.mp4", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=30:d=10", ...bursts,
     "-filter_complex", "[1]atrim=1.5,asetpts=PTS-STARTPTS,lowpass=2500,volume=0.3[a]", "-map", "0:v", "-map", "[a]", ...encode),
+  picture: () => made("picture.png", "-f", "lavfi", "-i", "color=c=blue:s=400x800", "-frames:v", "1"),
+  /** The hit is 0.3 s after the start. */
+  whoosh: () => made("whoosh.wav", "-f", "lavfi", "-i", "aevalsrc='0.9*sin(2000*t)*exp(-60*abs(t-0.3))':s=48000:d=0.8"),
   song: () => made("song.m4a", ...tone(440), "-t", "9", "-c:a", "aac"),
 };
 
@@ -74,7 +77,7 @@ export async function start(page: Page, input: string | string[], words = false)
   await page.getByTestId("editor").waitFor();
 }
 
-export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "pauses"): Promise<void> {
+export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "inserts" | "pauses"): Promise<void> {
   const phone = isPhone(page);
   if (phone && (await page.getByTestId("close-panel").count())) await page.getByTestId("close-panel").click();
   const id = name === "pauses" ? "tool-pauses" : phone ? `tool-${name === "captions" ? "text" : name}` : `tab-${name}`;

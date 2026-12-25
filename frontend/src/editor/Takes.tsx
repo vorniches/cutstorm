@@ -1,9 +1,9 @@
 /** Other recordings of the same words: choose which one stands in a clip. */
 import { useEffect, useMemo, useState } from "react";
-import type { Segment, Word } from "../captions/types";
 import { findReadings } from "../project/api";
 import { addFiles, useUploads } from "../project/media";
 import { sameTake } from "../project/ops";
+import { wordsIn, wordsOf } from "../project/pins";
 import { usePlayer } from "../project/player";
 import { report, useEditor } from "../project/store";
 import { transcriptOf } from "../project/timeline";
@@ -14,8 +14,6 @@ import { clock, FileButton, Icon, length, More } from "./ui";
 
 /** A longer clip is not one line. */
 const MAX_WORDS = 1000;
-
-const wordsOf = (list: Segment[]): Word[] => list.flatMap((s) => (s.words?.length ? s.words : [{ start: s.start, end: s.end, text: s.text }]));
 
 type Row = Take & { score?: number };
 
@@ -30,7 +28,7 @@ export function TakesPanel() {
 
   const { media_id, in_sec, out_sec } = clip ?? { media_id: "", in_sec: 0, out_sec: 0 };
   const line = useMemo(
-    () => wordsOf(transcriptOf(project, transcripts, media_id)).filter((w) => (w.start + w.end) / 2 > in_sec && (w.start + w.end) / 2 < out_sec),
+    () => wordsIn(wordsOf(transcriptOf(project, transcripts, media_id)), { media_id, in_sec, out_sec }),
     [project, transcripts, media_id, in_sec, out_sec],
   );
   const recordings = useMemo(
@@ -61,7 +59,7 @@ export function TakesPanel() {
   const place = (t: Take) => project.sources.findIndex((s) => s.media_id === t.media_id);
   const sorted = [...rows].sort((a, b) => place(a) - place(b) || a.in_sec - b.in_sec);
   const nameOf = (t: Take) => project.sources[place(t)]?.name ?? "Video";
-  const choose = (take: Take) => putTake(clip, take, sorted.filter((r) => !sameTake(r, take)));
+  const choose = (take: Take) => void putTake(clip, take, sorted.filter((r) => !sameTake(r, take)));
 
   const inUse = new Set(project.outputs.flatMap((o) => o.clips.map((c) => c.media_id)));
   const others = project.sources.map((s) => media[s.media_id]).filter((m): m is Media => !!m && !rows.some((r) => r.media_id === m.id));

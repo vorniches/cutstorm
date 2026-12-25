@@ -2,8 +2,10 @@
 import { create } from "zustand";
 import { ApiError, call, getMedia } from "./api";
 import { watchMedia } from "./media";
-import { redrawnClip } from "./ops";
+import { changeOutput, placePins, redrawnClip, type Moment } from "./ops";
+import { carryPins } from "./pins";
 import { set, useEditor } from "./store";
+import { transcriptOf } from "./timeline";
 import type { Clip, Media, Project } from "./types";
 
 export type Values = Record<string, unknown>;
@@ -115,17 +117,35 @@ async function draw(key: string): Promise<void> {
   if (made.status === "cancelled") return later(key, 500);
   if (made.status !== "done") return patch(key, { id: null, error: made.error ?? "The page could not be drawn." });
   if (useEditor.getState().editedOn) return later(key, 2000);
-  use(r, made);
+  let moments: Moment[];
+  try {
+    moments = await carried(r, made);
+  } catch {
+    return later(key, 3000);
+  }
+  if (useRedraws.getState()[key]?.values !== r.values || projectId !== project.id) return;
+  use(r, made, moments);
   put(key, null);
   keep();
 }
 
+/** Where the pinned moments of the clip are in the new file. None when they stay where they are. */
+function carried(r: Redraw, made: Media): Moment[] | Promise<Moment[]> {
+  const { project, media, transcripts } = useEditor.getState();
+  const old = media[r.from];
+  const output = project?.outputs.find((o) => o.id === r.output);
+  const clip = clipOf(project, r);
+  if (!project || !old || !output || !clip || made.live?.words === old.live?.words) return [];
+  const next = clipOf(redrawnClip(project, r.output, r.clip, old, made), r)!;
+  return carryPins(output, r.clip, clip, transcriptOf(project, transcripts, r.from), next, made.segments);
+}
+
 /** One step of undo. */
-function use(r: Redraw, made: Media): void {
+function use(r: Redraw, made: Media, moments: Moment[]): void {
   const { project, media, transcripts, sourceId } = useEditor.getState();
   const old = media[r.from];
   if (!project || !old || clipOf(project, r)?.media_id !== r.from) return;
-  const next = redrawnClip(project, r.output, r.clip, old, made);
+  const next = changeOutput(redrawnClip(project, r.output, r.clip, old, made), r.output, (o) => placePins(o, r.clip, moments));
   // Corrected captions stay when the page says the same words at the same times.
   const words = made.live?.words === old.live?.words ? transcripts[r.from] ?? made.segments : made.segments;
   set({

@@ -5,7 +5,7 @@ import { renameMedia } from "./ops";
 import type { Media, Output, Project } from "./types";
 
 export type View = "home" | "cut" | "join" | "edit" | "export";
-export type Panel = "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "pauses" | null;
+export type Panel = "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "inserts" | "pauses" | null;
 
 type State = {
   project: Project | null;
@@ -16,6 +16,8 @@ type State = {
   view: View;
   outputId: string | null;
   clipId: string | null;
+  /** The chosen insert or sound effect. Then no clip is chosen. */
+  itemId: string | null;
   /** The source shown in Cut. */
   sourceId: string | null;
   panel: Panel;
@@ -26,7 +28,7 @@ type State = {
 };
 
 const empty: State = {
-  project: null, media: {}, transcripts: {}, view: "home", outputId: null, clipId: null, sourceId: null,
+  project: null, media: {}, transcripts: {}, view: "home", outputId: null, clipId: null, itemId: null, sourceId: null,
   panel: null, editedOn: null, saving: "saved", notice: null,
 };
 

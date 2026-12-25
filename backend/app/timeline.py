@@ -1,4 +1,4 @@
-"""Where the clips of an output lie in time, and which captions they show.
+"""Where the clips of an output and what is pinned to them lie in time, and which captions they show.
 
 `frontend/src/project/timeline.ts` does the same for the preview; both are
 tested against `tests/cases/timeline_cases.json`.
@@ -10,7 +10,7 @@ from fractions import Fraction
 from typing import Callable
 
 from .models import Segment, Word
-from .projects import Clip
+from .projects import Clip, Effect, Insert, Pin
 
 # Clips this close together show the source without a cut.
 JOIN_EPS = 1e-3
@@ -59,6 +59,68 @@ def place(clips: list[Clip], fps: Fraction) -> list[Placed]:
     return out
 
 
+@dataclass(frozen=True)
+class Shown:
+    """An insert on the output's timeline."""
+    insert: Insert
+    first_frame: int
+    frames: int
+
+
+class Pins:
+    """Finds pinned moments in the output. `placed` may have split clips put back together."""
+
+    def __init__(self, clips: list[Clip], placed: list[Placed]) -> None:
+        self._where: dict[str, tuple[Clip, Placed]] = {}
+        rest = iter(placed)
+        now = next(rest, None)
+        for clip in clips:
+            if now is None:
+                break
+            self._where.setdefault(clip.id, (clip, now))
+            if clip.out_sec == now.clip.out_sec:
+                now = next(rest, None)
+        self._order = {id_: i for i, id_ in enumerate(self._where)}
+        self._total = placed[-1].first_frame + placed[-1].frames if placed else 0
+
+    def _frame(self, clip_id: str, at: float) -> int:
+        clip, p = self._where[clip_id]
+        at = min(max(at, clip.in_sec), clip.out_sec)
+        return p.first_frame + min(p.frames, round(Fraction(at - p.clip.in_sec) * p.fps))
+
+    def inserts(self, inserts: list[Insert]) -> list[Shown]:
+        """In the order they are laid over each other. Of an insert that is partly cut away, the rest is shown."""
+        found = [(self._frame(i.start.clip, i.start.at), i) for i in inserts if i.start.clip in self._where]
+        found.sort(key=lambda x: x[0])
+        out = []
+        for first, i in found:
+            clip, p = self._where[i.start.clip]
+            if i.end == "next":
+                last = next((f for f, _ in found if f > first), self._total)
+            elif isinstance(i.end, Pin):
+                last = self._frame(i.end.clip, i.end.at) if i.end.clip in self._where else 0
+                if self._order.get(i.end.clip, -1) < self._order[i.start.clip]:
+                    # The clip it ended in is gone or was moved before this one.
+                    last = self._frame(i.start.clip, clip.out_sec)
+            else:
+                left = i.end - max(0.0, clip.in_sec - i.start.at)
+                last = first + round(Fraction(left) * p.fps) if i.start.at < clip.out_sec else first
+            last = min(last, self._total)
+            if last > first:
+                out.append(Shown(i, first, last - first))
+        return out
+
+    def effects(self, effects: list[Effect]) -> list[tuple[Effect, float]]:
+        """The effects that are heard, and when they start. That can be before the output does."""
+        out = []
+        for e in effects:
+            if e.at.clip in self._where:
+                clip, p = self._where[e.at.clip]
+                if clip.in_sec <= e.at.at <= clip.out_sec:
+                    out.append((e, p.start + e.at.at - p.clip.in_sec - e.lead))
+        return out
+
+
 def captions(placed: list[Placed], transcript: Callable[[str], list[Segment]]) -> list[Segment]:
     """Captions of the clips in output time; `transcript` gives those of a media file."""
     out: list[Segment] = []
@@ -100,3 +162,14 @@ def framed(
     left = (tw - w) * (x / 100 if w > tw else 0.5)
     top = (th - h) * (y / 100 if h > th else 0.5)
     return left, top, w, h
+
+
+def laid(
+    src: tuple[int, int], target: tuple[int, int], mode: str, x: float, y: float, size: float,
+) -> tuple[float, float, float, float]:
+    """Where an insert lands in the target: left, top, width, height."""
+    sw, sh = src
+    tw, th = target
+    scale = (max if mode == "fill" else min)(tw / sw, th / sh) * size
+    w, h = sw * scale, sh * scale
+    return (tw - w) * x / 100, (th - h) * y / 100, w, h

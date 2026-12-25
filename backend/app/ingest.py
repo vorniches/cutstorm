@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
@@ -28,7 +29,7 @@ from .storage import (
     update_meta,
     video_path,
 )
-from .transcribe import ProbeInfo, align_known_text, probe, transcribe_stream
+from .transcribe import ProbeInfo, align_known_text, probe, probe_pixels, transcribe_stream
 
 log = logging.getLogger("cutstorm")
 
@@ -50,12 +51,12 @@ def _video_codec(path: Path) -> str | None:
 
 def _ensure_preview(video_id: str, src: Path) -> None:
     """Build an H.264 preview in the background for browser-hostile codecs
-    (e.g. iPhone HEVC screen recordings): browsers either can't decode them
+    (e.g. iPhone HEVC screen recordings, GIFs): browsers either can't decode them
     or stall for seconds per seek. Playback serves the preview; export,
     peaks, thumbnails and whisper keep reading the original."""
     if preview_path(video_id).exists() or video_id in _preview_building:
         return
-    if _video_codec(src) != "hevc":
+    if _video_codec(src) not in ("hevc", "gif"):
         return
     _preview_building.add(video_id)
 
@@ -64,7 +65,7 @@ def _ensure_preview(video_id: str, src: Path) -> None:
         tmp = dst.with_name(dst.name + ".part")
         cmd = [
             "ffmpeg", "-y", "-nostats", "-loglevel", "error", "-i", str(src),
-            "-vf", r"scale=-2:min(1280\,ih)",
+            "-vf", r"scale=-2:trunc(min(1280\,ih)/2)*2",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-g", "30",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart", "-f", "mp4", str(tmp),
@@ -389,14 +390,14 @@ def _start_transcription(
     transcribe_tasks[video_id] = (task, cancel_flag)
 
 
-def write_media_meta(media_id: str, info: ProbeInfo, name: str | None, segments: list[Segment]) -> None:
+def write_media_meta(media_id: str, info: ProbeInfo, name: str | None, segments: list[Segment], **more) -> None:
     """Describe a file that belongs to projects of clips and is no project itself."""
     meta = TranscribeResponse(
         video_id=media_id, duration=info.duration, width=info.width, height=info.height,
         segments=segments, original_filename=name, is_audio_only=info.is_audio_only,
         status="done", percent=100,
     ).model_dump(mode="json")
-    meta |= {"media_only": True, "_cache_key": "__no_subs__"}
+    meta |= {"media_only": True, "_cache_key": "__no_subs__", **more}
     atomic_write_text(meta_path(media_id), json.dumps(meta))
 
 
@@ -411,6 +412,41 @@ async def add_media(tmp_path: Path, ext: str, filename: str | None) -> str:
             write_media_meta(media_id, info, filename, [])
     light.ensure(media_id)
     return media_id
+
+
+# Larger pictures are of no use in a frame, and slow to show.
+MAX_PICTURE = 4096
+
+
+def add_picture(file: UploadFile) -> str:
+    """Take in a picture to be shown over clips. Returns its media id. Blocking.
+
+    It is written anew: upright, in a size and a format that browsers and ffmpeg read alike."""
+    tmp = receive_upload(file, "picture")
+    made = None
+    try:
+        try:
+            clear = "a" in (probe_pixels(tmp) or "").replace("gray", "")
+            made = tmp.with_name(f"{tmp.name}.{'png' if clear else 'jpg'}")
+            size = f"scale='min(iw,{MAX_PICTURE})':'min(ih,{MAX_PICTURE})':force_original_aspect_ratio=decrease"
+            subprocess.run(["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", "-i", str(tmp), "-map", "0:v:0", "-vf", size,
+                            "-frames:v", "1", "-update", "1", "-q:v", "2", "-map_metadata", "-1", str(made)], check=True, capture_output=True)
+            info = probe(made)
+        except Exception as exc:
+            log.warning("picture.unreadable name=%r err=%s", file.filename, getattr(exc, "stderr", None) or exc)
+            raise HTTPException(status_code=422, detail="This file is damaged or is not a picture.")
+        media_id = hash_file(made)
+        if find_media_file(media_id) is None:
+            made.replace(video_path(media_id, made.suffix[1:]))
+        info = replace(info, duration=0.0, fps=None, has_audio=False)
+        with meta_lock:
+            if not meta_path(media_id).exists():
+                write_media_meta(media_id, info, file.filename, [], picture=True, probe={"fps": None, "has_audio": False})
+        return media_id
+    finally:
+        tmp.unlink(missing_ok=True)
+        if made is not None:
+            made.unlink(missing_ok=True)
 
 
 def transcribe_media(media_id: str, language: str | None, model: str | None, text: str | None = None) -> bool:

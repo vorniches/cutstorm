@@ -1,6 +1,6 @@
 /** Edits of a project: each takes one and returns a changed copy. */
 import type { AspectPreset, CanvasConfig, Segment, Style, Word } from "../captions/types";
-import { newId, type Captions, type Clip, type Look, type Media, type Output, type Project, type Take, type Track } from "./types";
+import { newId, type Captions, type Clip, type Effect, type Insert, type Look, type Media, type Output, type Pin, type Project, type Take, type Track } from "./types";
 
 export const MIN_CLIP = 0.1;
 
@@ -50,7 +50,7 @@ export function newOutput(
   return {
     id: newId(), name, clips, captions,
     canvas: (sound ? like : shaped)?.canvas ?? canvasOf(sound ? "9:16" : preset, sound ? "#00B140" : "#000000"),
-    tracks: [], source_volume: like?.source_volume ?? 1, loop: false, watermark: (like ?? look)?.watermark ?? true, even_volume: false,
+    tracks: [], source_volume: like?.source_volume ?? 1, loop: false, watermark: (like ?? look)?.watermark ?? true, even_volume: false, inserts: [], effects: [],
   };
 }
 
@@ -62,7 +62,8 @@ export function addSource(p: Project, mediaId: string, name: string | null): Pro
 /** Drop a source with everything cut from it. */
 export function removeSource(p: Project, mediaId: string): Project {
   const outputs = p.outputs
-    .map((o) => ({ ...o, clips: o.clips.filter((c) => c.media_id !== mediaId).map((c) => ({ ...c, takes: c.takes.filter((t) => t.media_id !== mediaId) })) }))
+    .map((o) => o.clips.filter((c) => c.media_id === mediaId).reduce((x, c) => removeClip(x, c.id), o))
+    .map((o) => ({ ...o, clips: o.clips.map((c) => ({ ...c, takes: c.takes.filter((t) => t.media_id !== mediaId) })) }))
     .filter((o, i) => o.clips.length || !p.outputs[i].clips.length);
   return { ...p, sources: p.sources.filter((s) => s.media_id !== mediaId), outputs };
 }
@@ -130,7 +131,7 @@ export function split(o: Output, id: string, at: number): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   const c = o.clips[i];
   if (!c || at < c.in_sec + MIN_CLIP || at > c.out_sec - MIN_CLIP) return o;
-  return { ...o, clips: [...o.clips.slice(0, i), { ...c, out_sec: at, takes: [] }, { ...c, id: newId(), in_sec: at, takes: [] }, ...o.clips.slice(i + 1)] };
+  return intoParts(o, i, [{ ...c, out_sec: at, takes: [] }, { ...c, id: newId(), in_sec: at, takes: [] }]);
 }
 
 export function trim(o: Output, id: string, edge: "in" | "out", at: number, duration: number): Output {
@@ -141,12 +142,34 @@ export function trim(o: Output, id: string, edge: "in" | "out", at: number, dura
     : { out_sec: Math.max(Math.min(at, duration), c.in_sec + MIN_CLIP) });
 }
 
-export const removeClip = (o: Output, id: string): Output => ({ ...o, clips: o.clips.filter((c) => c.id !== id) });
+/** Inserts that go on in other clips keep the part that is there. */
+export function removeClip(o: Output, id: string): Output {
+  const i = o.clips.findIndex((c) => c.id === id);
+  if (i < 0) return o;
+  const place = (p: Pin) => o.clips.findIndex((c) => c.id === p.clip);
+  const [before, after] = [o.clips[i - 1], o.clips[i + 1]];
+  const inserts = o.inserts.flatMap((x): Insert[] => {
+    const end = isPin(x.end) ? place(x.end) : -1;
+    if (x.start.clip === id) return end > i ? [{ ...x, start: { clip: after.id, at: after.in_sec } }] : [];
+    if (end !== i) return [x];
+    const last = place(x.start) < i ? before : o.clips[place(x.start)];
+    return last ? [{ ...x, end: { clip: last.id, at: last.out_sec } }] : [];
+  });
+  return { ...o, clips: o.clips.filter((c) => c.id !== id), inserts, effects: o.effects.filter((e) => e.at.clip !== id) };
+}
 
 export function duplicateClip(o: Output, id: string): Output {
   const i = o.clips.findIndex((c) => c.id === id);
   if (i < 0) return o;
-  return { ...o, clips: [...o.clips.slice(0, i + 1), { ...o.clips[i], id: newId() }, ...o.clips.slice(i + 1)] };
+  const copy = { ...o.clips[i], id: newId() };
+  const there = (p: Pin): Pin => ({ clip: copy.id, at: p.at });
+  // What lies over this clip alone is copied with it.
+  const inserts = o.inserts.filter((x) => x.start.clip === id && (!isPin(x.end) || x.end.clip === id))
+    .map((x) => ({ ...x, id: newId(), start: there(x.start), end: isPin(x.end) ? there(x.end) : x.end }));
+  const effects = o.effects.filter((e) => e.at.clip === id).map((e) => ({ ...e, id: newId(), at: there(e.at) }));
+  return {
+    ...o, clips: [...o.clips.slice(0, i + 1), copy, ...o.clips.slice(i + 1)], inserts: [...o.inserts, ...inserts], effects: [...o.effects, ...effects],
+  };
 }
 
 export function moveClip(o: Output, id: string, to: number): Output {
@@ -162,8 +185,79 @@ export function keepParts(o: Output, id: string, parts: [number, number][]): Out
   const i = o.clips.findIndex((c) => c.id === id);
   if (i < 0 || !parts.length) return o;
   const made = parts.map(([a, b], n) => ({ ...o.clips[i], id: n === 0 ? id : newId(), in_sec: a, out_sec: b, takes: parts.length > 1 ? [] : o.clips[i].takes }));
-  return { ...o, clips: [...o.clips.slice(0, i), ...made, ...o.clips.slice(i + 1)] };
+  return intoParts(o, i, made);
 }
+
+// ---------- what is pinned to the clips ----------
+
+export const isPin = (end: Insert["end"]): end is Pin => typeof end === "object";
+export const samePin = (a: Pin, b: Insert["end"]): boolean => isPin(b) && a.clip === b.clip && Math.abs(a.at - b.at) < 1e-6;
+
+/** Change pinned moments. Everything that keeps its moment stays the same object. */
+export function changePins(o: Output, change: (p: Pin, ends: boolean) => Pin): Output {
+  return {
+    ...o,
+    inserts: o.inserts.map((x) => {
+      const start = change(x.start, false);
+      const end = isPin(x.end) ? change(x.end, true) : x.end;
+      return start === x.start && end === x.end ? x : { ...x, start, end };
+    }),
+    effects: o.effects.map((e) => {
+      const at = change(e.at, false);
+      return at === e.at ? e : { ...e, at };
+    }),
+  };
+}
+
+/** Put parts of a clip in its place: each pinned moment goes to the part that has it, or to the nearest one. */
+function intoParts(o: Output, i: number, parts: Clip[]): Output {
+  const { id } = o.clips[i];
+  const holder = (at: number, ends: boolean) =>
+    (ends ? parts.find((c) => at <= c.out_sec && at > c.in_sec) ?? [...parts].reverse().find((c) => c.in_sec < at)
+      : parts.find((c) => at < c.out_sec)) ?? parts[ends ? 0 : parts.length - 1];
+  const next = { ...o, clips: [...o.clips.slice(0, i), ...parts, ...o.clips.slice(i + 1)] };
+  return changePins(next, (p, ends) => {
+    const clip = p.clip === id ? holder(p.at, ends).id : p.clip;
+    return clip === p.clip ? p : { ...p, clip };
+  });
+}
+
+/** The pinned moments of a clip, in the order `placePins` takes them back. */
+export function pinsOf(o: Output, clip: string): number[] {
+  const out: number[] = [];
+  changePins(o, (p) => {
+    if (p.clip === clip) out.push(p.at);
+    return p;
+  });
+  return out;
+}
+
+export type Moment = { at: number; sure: boolean };
+
+/** Put the pinned moments of a clip where another recording of it has them. */
+export function placePins(o: Output, clip: string, moments: Moment[]): Output {
+  let n = 0;
+  const unsure = new Set<Pin>();
+  const next = changePins(o, (p) => {
+    const m = p.clip === clip ? moments[n++] : undefined;
+    if (!m) return p;
+    const made = { ...p, at: m.at };
+    if (!m.sure) unsure.add(made);
+    return made;
+  });
+  return {
+    ...next,
+    inserts: next.inserts.map((x) => (unsure.has(x.start) || (isPin(x.end) && unsure.has(x.end)) ? { ...x, check: true } : x)),
+    effects: next.effects.map((e) => (unsure.has(e.at) ? { ...e, check: true } : e)),
+  };
+}
+
+export const changeInsert = (o: Output, id: string, patch: Partial<Insert>): Output =>
+  ({ ...o, inserts: o.inserts.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
+export const changeEffect = (o: Output, id: string, patch: Partial<Effect>): Output =>
+  ({ ...o, effects: o.effects.map((e) => (e.id === id ? { ...e, ...patch } : e)) });
+export const removeItem = (o: Output, id: string): Output =>
+  ({ ...o, inserts: o.inserts.filter((x) => x.id !== id), effects: o.effects.filter((e) => e.id !== id) });
 
 /** The same stretch of the same recording, give or take its edges. */
 export function sameTake(a: Take, b: Take): boolean {

@@ -11,13 +11,13 @@ import time
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
 from . import clips_export, export_jobs, light, live, projects, renderer, silence, storage, takes, timeline, ws
-from .ingest import transcribe_media, transcribe_tasks
+from .ingest import add_picture, transcribe_media, transcribe_tasks
 from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim, Word
 from .projects import Output, Project
 from .routes_export import _encode_gif, plan_export, render_plan
@@ -57,6 +57,7 @@ def media_info(media_id: str) -> dict | None:
         "is_audio_only": bool(data.get("is_audio_only")),
         "light": light.light_path(media_id).exists(),
         "live": data.get("live"),
+        "picture": bool(data.get("picture")),
         **(data.get("probe") or _measured(media_id, path)),
         **{k: data.get(k) for k in ("duration", "width", "height", "language", "status", "percent", "error")},
         "segments": data.get("segments") or [],
@@ -95,10 +96,15 @@ def list_projects() -> list[dict]:
     return sorted(out, key=lambda x: x["updated_at"], reverse=True)
 
 
+def _media_of(project: Project) -> list[str]:
+    """The files of the clips and of what lies over them."""
+    return list(dict.fromkeys([*(s.media_id for s in project.sources), *(i.media_id for o in project.outputs for i in o.inserts)]))
+
+
 @router.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict:
     project = _load(project_id)
-    return {"project": project, "media": {s.media_id: media_info(s.media_id) for s in project.sources}}
+    return {"project": project, "media": {m: media_info(m) for m in _media_of(project)}}
 
 
 @router.put("/api/projects/{project_id}")
@@ -159,16 +165,17 @@ def delete_project(project_id: str) -> dict:
         delete_transcript(project_id, drop_video=True)
     projects.project_path(project_id).unlink(missing_ok=True)
     media, _tracks, _outputs = projects.references()
-    for s in project.sources:
-        if s.media_id not in media and projects.is_media_only(s.media_id):
-            entry = transcribe_tasks.pop(s.media_id, None)
+    for m in _media_of(project):
+        if m not in media and projects.is_media_only(m):
+            entry = transcribe_tasks.pop(m, None)
             if entry is not None:
                 entry[1]["v"] = True
-            projects.delete_media(s.media_id)
+            projects.delete_media(m)
     tracks = storage.referenced_extra_ids()
-    for t in [*(t for s in project.sources for t in s.linked_tracks), *(t for o in project.outputs for t in o.tracks)]:
-        path = storage.find_extra_audio(t.id)
-        if t.id not in tracks and path is not None:
+    for t in [*(t.id for s in project.sources for t in s.linked_tracks), *(t.id for o in project.outputs for t in o.tracks),
+              *(e.track_id for o in project.outputs for e in o.effects)]:
+        path = storage.find_extra_audio(t)
+        if t not in tracks and path is not None:
             path.unlink(missing_ok=True)
     return {"ok": True}
 
@@ -203,6 +210,12 @@ def get_media(media_id: str) -> dict:
     if info is None:
         raise HTTPException(status_code=404, detail="video not found")
     return info
+
+
+@router.post("/api/pictures")
+def post_picture(file: UploadFile = File(...)) -> dict:
+    """Take in a picture to be shown over clips. Answers with the media."""
+    return get_media(add_picture(file))
 
 
 class Live(BaseModel):
@@ -377,7 +390,8 @@ def _signature(project: Project, output: Output) -> str:
     """Changes when a new export of the output would look or sound different."""
     used = {c.media_id for c in output.clips}
     words = [[s.model_dump() for s in _transcripts(project)(m)] for m in sorted(used)] if output.captions.enabled else []
-    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes"}}})
+    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes"}},
+                                      "inserts": {"__all__": {"check", "name"}}, "effects": {"__all__": {"check", "name"}}})
     data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
     data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -396,7 +410,7 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
     """The output as an export of one file, which has shorter ways to render it
     (a plain copy, a loop, audio only). None when it needs more than that."""
     clips = timeline.merged(output.clips)
-    if len(clips) != 1:
+    if len(clips) != 1 or output.inserts or output.effects:
         return None
     clip, source = clips[0], project.source(clips[0].media_id)
     if clip.frame is not None or clip.volume != 1.0 or not source.plain_sound(clip.in_sec):
@@ -423,7 +437,7 @@ def _render(project: Project, output: Output, fmt: str, quality: str, render_url
     oid = output.id
     _report(oid, job, state="running")
     last = -1
-    drafts = [m for m in dict.fromkeys(c.media_id for c in output.clips) if live.unfinished(m)]
+    drafts = [m for m in dict.fromkeys(x.media_id for x in [*output.clips, *output.inserts]) if live.unfinished(m)]
     # Drawing takes most of the time when there is something to draw.
     drawing = 80 if drafts else 0
 
@@ -448,7 +462,7 @@ def _render(project: Project, output: Output, fmt: str, quality: str, render_url
                 raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
             render_plan(plan_export(request, media), request, part, render_url, on_progress, job)
         elif output.loop:
-            raise ValueError("Loop works with a single clip. Turn it off, or leave one clip.")
+            raise ValueError("Loop works with a single clip and nothing over it. Turn it off, or leave one clip.")
         else:
             clips_export.render(project, output, _transcripts(project), part, render_url, on_progress, job)
         if fmt == "gif":

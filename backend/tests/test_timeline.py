@@ -9,7 +9,7 @@ import pytest
 
 from app import timeline
 from app.models import Segment
-from app.projects import Clip
+from app.projects import Clip, Effect, Insert
 
 CASES = json.loads((Path(__file__).parent / "cases" / "timeline_cases.json").read_text())
 
@@ -40,6 +40,23 @@ def test_captions(case):
 def test_framed(case):
     src, target, *rest = case["args"]
     assert timeline.framed(tuple(src), tuple(target), *rest) == pytest.approx(case["rect"], abs=0.01)
+
+
+@pytest.mark.parametrize("case", CASES["laid"], ids=lambda c: c["name"])
+def test_laid(case):
+    src, target, *rest = case["args"]
+    assert timeline.laid(tuple(src), tuple(target), *rest) == pytest.approx(case["rect"], abs=0.01)
+
+
+@pytest.mark.parametrize("together", [False, True], ids=["as they are", "splits put together"])
+@pytest.mark.parametrize("case", CASES["pinned"], ids=lambda c: c["name"])
+def test_pinned(case, together):
+    clips = _clips(case)
+    pins = timeline.Pins(clips, timeline.place(timeline.merged(clips) if together else clips, Fraction(*case["fps"])))
+    shown = pins.inserts([Insert(**i) for i in case["inserts"]])
+    assert [[s.insert.id, s.first_frame, s.frames] for s in shown] == case["frames"]
+    heard = pins.effects([Effect(**e) for e in case["effects"]])
+    assert [[e.id, pytest.approx(at)] for e, at in heard] == case["starts"]
 
 
 def test_a_split_without_a_change_is_no_cut():

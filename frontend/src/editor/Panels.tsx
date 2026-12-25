@@ -327,7 +327,7 @@ export function SoundPanel() {
         <FileButton id="add-microphone" className="wide" accept="audio/*,.webm" multiple={false} onFiles={(f) => void microphone(f, source.media_id)}><Icon name="plus" size={16} />Add sound from a separate microphone</FileButton>
       )}
       <FileButton id="add-track" className="wide" accept="audio/*" onFiles={(f) => void add(f)}><Icon name="plus" size={16} />Add music or voice</FileButton>
-      {output.tracks.length > 0 && output.clips.length === 1 && !linked.length && (
+      {output.tracks.length > 0 && output.clips.length === 1 && !linked.length && !output.inserts.length && !output.effects.length && (
         <Toggle label="Repeat the clip" hint={`Until ${output.tracks[0].name ?? "the track"} ends, at ${clock(output.tracks[0].duration ?? 0)}`} id="loop-toggle"
           value={output.loop} onChange={(loop) => editOutput((o) => ({ ...o, loop }))} />
       )}

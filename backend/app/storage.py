@@ -26,7 +26,7 @@ def existing_video_ids() -> set[str]:
     """Set of video_ids that have at least one media file on disk right now."""
     ids: set[str] = set()
     try:
-        for ext in _ALLOWED_EXTS:
+        for ext in _ALLOWED_EXTS + PICTURE_EXTS:
             for p in UPLOADS_DIR.glob(f"*.{ext}"):
                 stem = p.stem
                 if VIDEO_ID_RE.match(stem):
@@ -59,6 +59,8 @@ def meta_path(video_id: str) -> Path:
 VIDEO_EXTS = ("mp4", "mov", "mkv", "webm", "avi", "gif")
 AUDIO_EXTS = ("mp3", "wav", "m4a", "ogg", "flac", "aac", "webm")
 _ALLOWED_EXTS = VIDEO_EXTS + AUDIO_EXTS
+# Only shown over clips. They are stored as one of these, whatever came in.
+PICTURE_EXTS = ("png", "jpg")
 MIME_BY_EXT = {
     "mp4":  "video/mp4",
     "mov":  "video/quicktime",
@@ -72,6 +74,8 @@ MIME_BY_EXT = {
     "ogg":  "audio/ogg",
     "flac": "audio/flac",
     "aac":  "audio/aac",
+    "png":  "image/png",
+    "jpg":  "image/jpeg",
 }
 
 
@@ -89,7 +93,7 @@ def video_path(video_id: str, ext: str = "mp4") -> Path:
 
 
 def find_media_file(video_id: str) -> Path | None:
-    for ext in _ALLOWED_EXTS:
+    for ext in _ALLOWED_EXTS + PICTURE_EXTS:
         p = UPLOADS_DIR / f"{video_id}.{ext}"
         if p.exists():
             return p

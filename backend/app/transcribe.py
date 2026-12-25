@@ -76,6 +76,14 @@ def probe(video: Path) -> ProbeInfo:
     )
 
 
+def probe_pixels(path: Path) -> str | None:
+    """How the pixels of a picture are stored, such as rgba."""
+    return subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    ).stdout.strip() or None
+
+
 def _steady_fps(stream: dict) -> Fraction | None:
     """The stream's frame rate when every frame sits exactly on its grid.
 

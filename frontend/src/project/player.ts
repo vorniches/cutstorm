@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { mediaUrl } from "./media";
 import { clipAt, continues, durationOf, pictureOf, sourceTime, targetSize, type Placed } from "./timeline";
 import type { CanvasConfig } from "../captions/types";
-import type { Media, Source, Track } from "./types";
+import type { Effect, Media, Source, Track } from "./types";
 
 export const usePlayer = create<{ time: number; playing: boolean; duration: number; peeking: boolean }>(() => ({ time: 0, playing: false, duration: 0, peeking: false }));
 
@@ -15,9 +15,13 @@ export type Plan = {
   /** Laid under the whole output. */
   tracks: Track[];
   sourceVolume: number;
+  /** Short sounds and when they start. */
+  effects: { effect: Effect; start: number }[];
 };
 
 const DRIFT = 0.12;
+/** Sound effects are handed over this long before they are heard. */
+const AHEAD = 0.3;
 /** A voice this far from the lips is seen. */
 const LIPS = 0.09;
 
@@ -101,6 +105,9 @@ class Player {
   private ctx: AudioContext | null = null;
   private sounds = new Map<string, Sound>();
   private stage: HTMLElement | null = null;
+  /** Decoded beforehand: an audio element can start a tenth of a second late, and on a hit that is heard. */
+  private buffers = new Map<string, AudioBuffer | null>();
+  private ringing = new Map<string, AudioBufferSourceNode>();
 
   attach(stage: HTMLElement): () => void {
     this.stage = stage;
@@ -114,6 +121,7 @@ class Player {
   setPlan(plan: Plan | null): void {
     this.plan = plan;
     for (const d of this.decks) d.at = -1;
+    for (const { effect } of plan?.effects ?? []) void this.fetchEffect(effect.track_id);
     const duration = plan ? durationOf(plan.placed) : 0;
     usePlayer.setState({ duration });
     if (!plan?.placed.length) {
@@ -149,6 +157,7 @@ class Player {
     this.layout();
     this.prepare();
     this.syncSounds(true);
+    this.ring(true);
     if (usePlayer.getState().playing) void this.decks[this.front].el.play().catch(() => {});
   }
 
@@ -231,6 +240,7 @@ class Player {
       if (err?.name === "NotAllowedError") this.pause();
     });
     this.syncSounds(true);
+    this.ring(true);
     cancelAnimationFrame(this.raf);
     this.raf = requestAnimationFrame(this.tick);
   }
@@ -240,6 +250,7 @@ class Player {
     if (usePlayer.getState().playing) usePlayer.setState({ playing: false });
     for (const d of this.decks) d.el.pause();
     for (const s of this.sounds.values()) s.el.pause();
+    this.ring(true);
   }
 
   /** Browsers let an element play only after a tap started it, each one separately. */
@@ -252,7 +263,7 @@ class Player {
         return [plan!.sourceVolume * (s?.volume ?? 1), ...(s?.linked_tracks ?? []).map((t) => t.volume)].map((v) => v * p.clip.volume);
       }),
     ];
-    if (!this.ctx && volumes.some((v) => v !== 0 && v !== 1)) {
+    if (!this.ctx && (plan!.effects.length || volumes.some((v) => v !== 0 && v !== 1))) {
       const Context = window.AudioContext ?? (window as any).webkitAudioContext;
       this.ctx = new Context();
       // Otherwise an iPhone with the ring switch off plays nothing.
@@ -278,6 +289,7 @@ class Player {
     if (left > 0.012 && !el.ended) {
       usePlayer.setState({ time: Math.min(p.start + Math.max(0, el.currentTime - p.clip.in_sec), p.end) });
       this.syncSounds();
+      this.ring();
       return;
     }
     const next = this.index + 1;
@@ -313,6 +325,42 @@ class Player {
     usePlayer.setState({ time: plan.placed[next].start });
     this.syncSounds(true);
   };
+
+  private async fetchEffect(id: string): Promise<void> {
+    if (this.buffers.has(id)) return;
+    this.buffers.set(id, null);
+    try {
+      const data = await fetch(`/api/extra-audio/${id}`).then((r) => r.arrayBuffer());
+      // One that never plays can decode before anybody has touched the page.
+      this.buffers.set(id, await new OfflineAudioContext(2, 1, 48000).decodeAudioData(data));
+    } catch {
+      this.buffers.delete(id);
+    }
+  }
+
+  /** Start the effects that are due soon. After a jump the old ones stop, and those under way go on from their middle. */
+  private ring(jump = false): void {
+    const { ctx, plan } = this;
+    const { time, playing } = usePlayer.getState();
+    if (jump) {
+      for (const node of this.ringing.values()) node.stop();
+      this.ringing.clear();
+    }
+    if (!playing || !ctx || !plan) return;
+    for (const { effect, start } of plan.effects) {
+      const wait = start - time;
+      if (wait > AHEAD || this.ringing.has(effect.id) || effect.volume === 0) continue;
+      const buffer = this.buffers.get(effect.track_id);
+      if (!buffer || -wait >= buffer.duration) continue;
+      const node = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      node.buffer = buffer;
+      gain.gain.value = effect.volume;
+      node.connect(gain).connect(ctx.destination);
+      node.start(ctx.currentTime + Math.max(0, wait), Math.max(0, -wait));
+      this.ringing.set(effect.id, node);
+    }
+  }
 
   private syncSounds(jump = false): void {
     const { plan } = this;

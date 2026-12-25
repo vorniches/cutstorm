@@ -154,6 +154,12 @@ async function sendFile(id: string, file: File): Promise<string> {
   }
 }
 
+/** Bring a video to the server without putting it among the sources of the project. */
+export async function uploadVideo(file: File): Promise<Media> {
+  const { id } = await call<UploadState>("/api/uploads", "POST", { name: file.name, size: file.size, transcribe: false });
+  return getMedia(await sendFile(id, file));
+}
+
 /** Repeat until the server is reachable. */
 async function steady<T>(ask: () => Promise<T>): Promise<T> {
   for (let wait = 1000; ; wait = Math.min(wait * 1.5, 8000)) {

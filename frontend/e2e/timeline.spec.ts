@@ -1,7 +1,7 @@
 /** The page and the server must agree where every frame and word goes. */
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { captions, framed, place } from "../src/project/timeline";
+import { captions, framed, laid, place, placeEffects, placeInserts } from "../src/project/timeline";
 
 const cases = JSON.parse(readFileSync("../backend/tests/cases/timeline_cases.json", "utf8"));
 
@@ -35,5 +35,22 @@ for (const c of cases.framed) {
   test(`framed: ${c.name}`, () => {
     const rect = framed(...(c.args as Parameters<typeof framed>));
     rect.forEach((v, i) => expect(v).toBeCloseTo(c.rect[i], 1));
+  });
+}
+
+for (const c of cases.laid) {
+  test(`laid: ${c.name}`, () => {
+    const [src, target, mode, x, y, size] = c.args;
+    laid(src, target, mode, x, y, size).forEach((v, i) => expect(v).toBeCloseTo(c.rect[i], 1));
+  });
+}
+
+for (const c of cases.pinned) {
+  test(`pinned: ${c.name}`, () => {
+    const placed = place(c.clips, c.fps);
+    expect(placeInserts(placed, c.fps, c.inserts).map((s) => [s.insert.id, s.firstFrame, s.frames])).toEqual(c.frames);
+    const heard = placeEffects(placed, c.fps, c.effects);
+    expect(heard.map((e) => e.effect.id)).toEqual(c.starts.map((s: [string, number]) => s[0]));
+    heard.forEach((e, i) => expect(e.start).toBeCloseTo(c.starts[i][1]));
   });
 }
