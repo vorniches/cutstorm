@@ -6,6 +6,7 @@ from the local network.
 """
 from __future__ import annotations
 
+import functools
 import ipaddress
 import os
 import socket
@@ -14,9 +15,17 @@ from urllib.parse import urlparse
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .phones import local_name
+
+
+@functools.lru_cache(maxsize=1)
+def _own_name() -> str | None:
+    return local_name()
+
 
 def _allowed_hosts() -> set[str]:
-    return {h.strip().lower() for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
+    given = f"{os.environ.get('ALLOWED_HOSTS', '')},{os.environ.get('PHONE_HOST', '')},{_own_name() or ''}"
+    return {h.strip().lower() for h in given.split(",") if h.strip()}
 
 
 def _hostname(netloc: str) -> str:

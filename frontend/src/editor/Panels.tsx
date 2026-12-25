@@ -1,0 +1,327 @@
+import { useEffect, useState } from "react";
+import { CaptionText } from "../captions/CaptionBox";
+import type { AspectPreset, CanvasConfig, Style } from "../captions/types";
+import { CATEGORY_LABEL, fontsByCategory, useFontStore } from "../fonts";
+import { getLoudness, transcribeTrack, uploadTrack } from "../project/api";
+import { speechSettings } from "../project/media";
+import { applyLook, changeClip, changeTrack, defaultStyle, evenOut, removeTrack } from "../project/ops";
+import { currentOutput, edit, editOutput, gesture, notify, report, set, useEditor } from "../project/store";
+import { frameOf, targetSize } from "../project/timeline";
+import type { Clip, Frame, Media, Output, Track } from "../project/types";
+import { chosenClip, pausesOf, removePauses } from "./actions";
+import { usePlayer } from "../project/player";
+import { Choice, clock, Colour, FileButton, Icon, More, Slider, Toggle } from "./ui";
+
+/** Changes made without letting go of a slider are one step of undo. */
+export function OneStep({ children, className }: { children: React.ReactNode; className?: string }) {
+  const start = () => {
+    const done = gesture();
+    const end = () => {
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      // The change event of a slider comes after pointerup.
+      setTimeout(done);
+    };
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
+  return (
+    <div className={className} onPointerDown={(e) => (e.target as HTMLElement).matches('input[type="range"]') && start()}>{children}</div>
+  );
+}
+
+const LOOKS: [string, Partial<Style>][] = [
+  ["Bold", {}],
+  ["Clean", { font_family: "Montserrat", font_size: 60, bold: true, outline_width: 0, shadow_offset: 3, active_word_color: "#7CE0FF" }],
+  ["Box", { font_family: "Inter", font_size: 54, bold: true, outline_width: 0, shadow_offset: 0, bg_opacity: 0.85, bg_padding: 20, bg_radius: 16, bg_fit: true, mode: "phrase" }],
+  ["Loud", { font_size: 104, uppercase: true, words_per_chunk: 1, mode: "word", outline_width: 7 }],
+  ["Paper", { font_family: "Inter", font_size: 54, bold: true, outline_width: 0, shadow_offset: 0, text_color: "#111111", active_word_color: "#D9480F", bg_color: "#FFFFFF", bg_opacity: 1, bg_padding: 18, bg_radius: 8, bg_fit: true }],
+  ["Quiet", { font_family: "Inter", font_size: 44, outline_width: 2, shadow_offset: 0, mode: "phrase" }],
+];
+const SAMPLE = [{ start: 0, end: 3, text: "Your words", words: [{ start: 0, end: 1, text: "Your" }, { start: 1, end: 3, text: "words" }] }];
+
+export function CaptionsPanel() {
+  const output = useEditor(currentOutput)!;
+  const project = useEditor((s) => s.project)!;
+  const fonts = useFontStore((s) => s.fonts);
+  const { captions } = output;
+  const { style } = captions;
+  const change = (patch: Partial<Style>) => editOutput((o) => ({ ...o, captions: { ...o.captions, style: { ...o.captions.style, ...patch } } }));
+  const has = (family: string) => fonts.some((f) => f.family === family);
+  const tracks = output.tracks.filter((t) => project.track_segments[t.id]?.length);
+  const own = output.clips.map((c) => project.sources.find((s) => s.media_id === c.media_id)).find((s) => s?.linked_tracks.some((t) => project.track_segments[t.id]?.length));
+  return (
+    <OneStep className="stack">
+      <Toggle label="Show captions" value={captions.enabled} id="use-subs-toggle" onChange={(enabled) => editOutput((o) => ({ ...o, captions: { ...o.captions, enabled } }))} />
+      {captions.enabled && <>
+        <div className="looks">
+          {LOOKS.map(([name, look]) => {
+            const full = { ...defaultStyle, ...look };
+            const usable = has(full.font_family) ? full : { ...full, font_family: defaultStyle.font_family };
+            const { mode: _m, ...same } = usable;
+            const active = Object.entries(same).every(([k, v]) => (style[k as keyof Style] ?? false) === v);
+            return (
+              <button key={name} type="button" className={`look${active ? " active" : ""}`} onClick={() => change(usable)} data-testid={`look-${name}`}>
+                <div className="look-sample"><div><CaptionText segments={SAMPLE} style={usable} time={1.5} still /></div></div>
+                <span>{name}</span>
+              </button>
+            );
+          })}
+        </div>
+        <Choice id="mode" value={style.mode} onChange={(mode) => change({ mode })} options={[["karaoke", "Highlight"], ["word", "By words"], ["phrase", "Sentence"]]} />
+        <Slider label="Size" id="style-font-size" value={style.font_size} min={16} max={200} step={1} onChange={(font_size) => change({ font_size })} />
+        <div className="colours">
+          <Colour label="Text" id="style-text-color" value={style.text_color} onChange={(text_color) => change({ text_color })} />
+          {style.mode === "karaoke" && <Colour label="Spoken word" id="style-active-word-color" value={style.active_word_color} onChange={(active_word_color) => change({ active_word_color })} />}
+          <Colour label="Outline" id="style-outline-color" value={style.outline_color} onChange={(outline_color) => change({ outline_color })} />
+        </div>
+        {style.mode !== "phrase" && <Slider label="Words at a time" id="style-words-per-chunk" value={style.words_per_chunk} min={1} max={12} step={1} onChange={(words_per_chunk) => change({ words_per_chunk })} />}
+        {(tracks.length > 0 || own) && (
+          <label>Words come from
+            <select data-testid="caption-track"
+              value={captions.track !== "clips" ? captions.track : own && own.caption_track !== "source" ? own.caption_track : "clips"}
+              onChange={(e) => chooseTrack(e.target.value, output)}>
+              <option value="clips">The video</option>
+              {own?.linked_tracks.filter((t) => project.track_segments[t.id]?.length).map((t) => <option key={t.id} value={t.id}>{t.name ?? "Track"}</option>)}
+              {tracks.map((t) => <option key={t.id} value={t.id}>{t.name ?? "Track"}</option>)}
+            </select>
+          </label>
+        )}
+        <More>
+          <label>Font
+            <select value={style.font_family} style={{ fontFamily: `"${style.font_family}"` }} onChange={(e) => change({ font_family: e.target.value })} data-testid="style-font-family">
+              {!has(style.font_family) && <option>{style.font_family}</option>}
+              {fontsByCategory(fonts).map((g) => (
+                <optgroup key={g.category} label={CATEGORY_LABEL[g.category]}>{g.items.map((f) => <option key={f.family} style={{ fontFamily: `"${f.family}"` }}>{f.family}</option>)}</optgroup>
+              ))}
+            </select>
+          </label>
+          <Toggle label="Bold" id="style-bold" value={style.bold} onChange={(bold) => change({ bold })} />
+          <Toggle label="Italic" id="style-italic" value={style.italic} onChange={(italic) => change({ italic })} />
+          <Toggle label="Capitals" id="style-uppercase" value={style.uppercase} onChange={(uppercase) => change({ uppercase })} />
+          <Choice id="style-alignment" value={style.alignment} onChange={(alignment) => change({ alignment })} options={[["left", "Left"], ["center", "Centre"], ["right", "Right"]]} />
+          <Slider label="Outline" id="style-outline-width" value={style.outline_width} min={0} max={10} step={1} onChange={(outline_width) => change({ outline_width })} />
+          <Slider label="Shadow" id="style-shadow-offset" value={style.shadow_offset} min={0} max={20} step={1} onChange={(shadow_offset) => change({ shadow_offset })} />
+          <Slider label="Background" id="style-bg-opacity" value={style.bg_opacity} min={0} max={1} step={0.05} show={`${Math.round(style.bg_opacity * 100)} %`} onChange={(bg_opacity) => change({ bg_opacity })} />
+          <Slider label="Background padding" id="style-bg-padding" value={style.bg_padding} min={0} max={40} step={1} onChange={(bg_padding) => change({ bg_padding })} />
+          <Slider label="Background corners" id="style-bg-radius" value={style.bg_radius} min={0} max={40} step={1} onChange={(bg_radius) => change({ bg_radius })} />
+          <Toggle label="Background as wide as the words" id="style-bg-fit" value={!!style.bg_fit} onChange={(bg_fit) => change({ bg_fit })} />
+          <div className="colours">
+            <Colour label="Shadow" id="style-shadow-color" value={style.shadow_color} onChange={(shadow_color) => change({ shadow_color })} />
+            <Colour label="Background" id="style-bg-color" value={style.bg_color} onChange={(bg_color) => change({ bg_color })} />
+          </div>
+        </More>
+        <p className="hint">Drag the captions in the video to move them, or their corners to resize the box.</p>
+      </>}
+      <SameForAll />
+    </OneStep>
+  );
+}
+
+function chooseTrack(id: string, output: Output): void {
+  if (output.tracks.some((t) => t.id === id)) {
+    editOutput((o) => ({ ...o, captions: { ...o.captions, track: id } }));
+    return;
+  }
+  const used = new Set(output.clips.map((c) => c.media_id));
+  edit((p) => ({
+    ...p,
+    sources: p.sources.map((s) => (used.has(s.media_id) ? { ...s, caption_track: s.linked_tracks.some((t) => t.id === id) ? id : "source" } : s)),
+    outputs: p.outputs.map((o) => (o.id === output.id ? { ...o, captions: { ...o.captions, track: "clips" } } : o)),
+  }));
+}
+
+function SameForAll() {
+  const output = useEditor(currentOutput)!;
+  const many = useEditor((s) => s.project!.outputs.length > 1);
+  if (!many) return null;
+  return (
+    <button type="button" className="wide" data-testid="apply-to-all" onClick={() => {
+      edit((p) => applyLook(p, output.id));
+      notify("All videos of this project now have this format and these captions.");
+    }}>Use this format and captions for all videos</button>
+  );
+}
+
+const SHAPES: [AspectPreset | "custom", string][] = [["9:16", "9:16"], ["4:5", "4:5"], ["1:1", "1:1"], ["16:9", "16:9"], ["source", "Original"], ["custom", "Crop"]];
+
+export function FramePanel() {
+  const output = useEditor(currentOutput)!;
+  const media = useEditor((s) => s.media);
+  useEditor((s) => s.clipId);
+  usePlayer((s) => Math.floor(s.time * 4)); // the clip under the playhead
+  const { canvas } = output;
+  const clip = chosenClip();
+  const m = clip ? media[clip.media_id] : null;
+  const first = media[output.clips[0]?.media_id];
+  const target = targetSize(canvas, first ?? undefined);
+  const change = (patch: Partial<CanvasConfig>) => editOutput((o) => ({ ...o, canvas: { ...o.canvas, ...patch } }));
+  const crop = canvas.custom;
+  return (
+    <OneStep className="stack">
+      <Choice id="canvas-preset" value={canvas.mode === "custom" ? "custom" : canvas.preset}
+        options={first?.is_audio_only ? SHAPES.slice(0, 4) : SHAPES}
+        onChange={(v) => change(v === "custom" ? { mode: "custom" } : { mode: "preset", preset: v })} />
+      {canvas.mode === "custom" && !first?.is_audio_only && <>
+        <p className="hint">Drag the rectangle in the video. The export will be {target[0]}×{target[1]}.</p>
+        <div className="row">
+          <button type="button" onClick={() => change({ custom: { x_pct: 0, y_pct: 0, w_pct: 100, h_pct: 100 } })} data-testid="custom-reset">Whole picture</button>
+          <button type="button" onClick={() => change({ custom: { ...crop, x_pct: (100 - crop.w_pct) / 2, y_pct: (100 - crop.h_pct) / 2 } })}>Centre it</button>
+        </div>
+        <More title="Exact numbers">
+          <div className="pair-fields">
+            {([["x_pct", "Left", "w_pct"], ["y_pct", "Top", "h_pct"], ["w_pct", "Width", "x_pct"], ["h_pct", "Height", "y_pct"]] as const).map(([key, label, other]) => (
+              <label key={key}>{label}, %
+                <input type="number" min={0} max={100} step={0.1} key={crop[key]} defaultValue={+crop[key].toFixed(2)} data-testid={`custom-${key[0]}`}
+                  onBlur={(e) => {
+                    const v = Math.min(Math.max(Number(e.target.value), key[0] === "w" || key[0] === "h" ? 5 : 0), 100 - crop[other]);
+                    if (Math.abs(v - crop[key]) > 0.005) change({ custom: { ...crop, [key]: v } });
+                  }} />
+              </label>
+            ))}
+          </div>
+        </More>
+      </>}
+      {canvas.mode !== "custom" && clip && m && !m.is_audio_only && <ClipFrame clip={clip} m={m} output={output} target={target} />}
+      <Colour label="Background" id="bg-color-picker" value={canvas.bg_color} onChange={(bg_color) => change({ bg_color })} />
+      {first?.is_audio_only && (
+        <div className="row">
+          {([["#00B140", "Green"], ["#0047BB", "Blue"], ["#000000", "Black"], ["#FFFFFF", "White"]] as const).map(([c, name]) => (
+            <button key={c} type="button" onClick={() => change({ bg_color: c })} data-testid={`bg-color-preset-${name.toLowerCase()}`}>{name}</button>
+          ))}
+        </div>
+      )}
+      <Toggle label="Cut/Storm mark in the corner" id="watermark-toggle" value={output.watermark} onChange={(watermark) => editOutput((o) => ({ ...o, watermark }))} />
+      <SameForAll />
+    </OneStep>
+  );
+}
+
+function ClipFrame({ clip, m, output, target }: { clip: Clip; m: Media; output: Output; target: [number, number] }) {
+  const f = frameOf(output.canvas, clip, m, target);
+  const change = (patch: Partial<Frame>) => editOutput((o) => changeClip(o, clip.id, { frame: { ...f, ...patch } }));
+  return <>
+    <Choice id="frame-mode" value={f.mode} onChange={(mode) => change({ mode, zoom: 1, x: 50, y: 50 })} options={[["fill", "Fill the frame"], ["fit", "Show everything"]]} />
+    <Slider label="Zoom" id="frame-zoom" value={f.zoom} min={1} max={4} step={0.05} show={`${f.zoom.toFixed(2)}×`} onChange={(zoom) => change({ zoom })} />
+    <p className="hint">Drag the video to move it inside the frame.</p>
+    <div className="row">
+      {clip.frame && <button type="button" onClick={() => editOutput((o) => changeClip(o, clip.id, { frame: null }))}>Reset</button>}
+      {output.clips.length > 1 && clip.frame && (
+        <button type="button" data-testid="frame-all" onClick={() => editOutput((o) => ({ ...o, clips: o.clips.map((c) => ({ ...c, frame: f })) }))}>Same for all clips</button>
+      )}
+    </div>
+  </>;
+}
+
+export function SoundPanel() {
+  const output = useEditor(currentOutput)!;
+  const project = useEditor((s) => s.project)!;
+  const media = useEditor((s) => s.media);
+  useEditor((s) => s.clipId);
+  usePlayer((s) => Math.floor(s.time * 4));
+  const [busy, setBusy] = useState<string | null>(null);
+  const clip = chosenClip();
+  const pct = (v: number) => `${Math.round(v * 100)} %`;
+  const linked = project.sources.filter((s) => output.clips.some((c) => c.media_id === s.media_id)).flatMap((s) => s.linked_tracks);
+
+  const setTrack = (id: string, patch: Partial<Track>) => edit((p) => ({
+    ...p,
+    sources: p.sources.map((s) => ({ ...s, linked_tracks: changeTrack(s.linked_tracks, id, patch) })),
+    outputs: p.outputs.map((o) => (o.id === output.id ? { ...o, tracks: changeTrack(o.tracks, id, patch) } : o)),
+  }));
+  const add = async (files: File[]) => {
+    setBusy("Adding the sound");
+    try {
+      for (const file of files) {
+        const track = await uploadTrack(file);
+        editOutput((o) => (o.tracks.some((t) => t.id === track.id) ? o : { ...o, tracks: [...o.tracks, track] }), output.id);
+      }
+    } catch (err) {
+      report(err);
+    }
+    setBusy(null);
+  };
+  const words = async (t: Track) => {
+    setBusy(`Recognising speech in ${t.name ?? "the track"}`);
+    try {
+      const { language, model } = speechSettings();
+      const segments = await transcribeTrack(t.id, language, model);
+      edit((p) => ({ ...p, track_segments: { ...p.track_segments, [t.id]: segments } }));
+      const now = currentOutput(useEditor.getState());
+      if (now?.id === output.id) chooseTrack(t.id, now);
+    } catch (err) {
+      report(err);
+    }
+    setBusy(null);
+  };
+  const even = async (on: boolean) => {
+    if (!on) return editOutput((o) => ({ ...o, even_volume: false, clips: o.clips.map((c) => ({ ...c, volume: 1 })) }));
+    setBusy("Measuring the volume");
+    const ids = [...new Set(output.clips.map((c) => c.media_id))];
+    const found = await Promise.all(ids.map((id) => getLoudness(id).catch(() => null)));
+    editOutput((o) => evenOut(o, Object.fromEntries(ids.map((id, i) => [id, found[i]]))), output.id);
+    setBusy(null);
+  };
+
+  return (
+    <OneStep className="stack">
+      {output.clips.length > 1 && <Toggle label="Even out volume" hint="Makes all clips equally loud" id="even-volume" value={output.even_volume} onChange={(v) => void even(v)} disabled={!!busy} />}
+      <Slider label={output.clips.length > 1 ? "All clips" : "Sound of the video"} id="source-volume" value={output.source_volume} min={0} max={2} step={0.05} show={pct(output.source_volume)}
+        onChange={(source_volume) => editOutput((o) => ({ ...o, source_volume }))} />
+      {clip && output.clips.length > 1 && (
+        <Slider label={`This clip, ${media[clip.media_id]?.name ?? ""}`} id="clip-volume" value={clip.volume} min={0} max={4} step={0.05} show={pct(clip.volume)}
+          onChange={(volume) => editOutput((o) => changeClip(o, clip.id, { volume }))} />
+      )}
+      {[...linked, ...output.tracks].map((t) => (
+        <div className="track" key={t.id} data-testid="track">
+          <Slider label={t.name ?? "Track"} id={`track-volume-${t.id}`} value={t.volume} min={0} max={2} step={0.05} show={pct(t.volume)} onChange={(volume) => setTrack(t.id, { volume })} />
+          <div className="row">
+            <button type="button" onClick={() => void words(t)} disabled={!!busy} data-testid="track-words">{project.track_segments[t.id]?.length ? "Recognise again" : "Captions from it"}</button>
+            <button type="button" onClick={() => edit((p) => removeTrack(p, t.id))} data-testid="track-remove"><Icon name="trash" size={16} />Remove</button>
+          </div>
+        </div>
+      ))}
+      <FileButton id="add-track" className="wide" accept="audio/*" onFiles={(f) => void add(f)}><Icon name="plus" size={16} />Add music or voice</FileButton>
+      {output.tracks.length > 0 && output.clips.length === 1 && !linked.length && (
+        <Toggle label="Repeat the clip" hint={`Until ${output.tracks[0].name ?? "the track"} ends, at ${clock(output.tracks[0].duration ?? 0)}`} id="loop-toggle"
+          value={output.loop} onChange={(loop) => editOutput((o) => ({ ...o, loop }))} />
+      )}
+      {busy && <p className="hint" role="status">{busy}…</p>}
+    </OneStep>
+  );
+}
+
+export function PausesPanel() {
+  const output = useEditor(currentOutput)!;
+  const clipId = useEditor((s) => s.clipId);
+  const clip = output.clips.find((c) => c.id === clipId) ?? chosenClip();
+  const [threshold, setThreshold] = useState(0.4);
+  const [padding, setPadding] = useState(0.08);
+  const [keep, setKeep] = useState<[number, number][] | null>(null);
+  const key = clip ? `${clip.id} ${clip.in_sec} ${clip.out_sec}` : "";
+  useEffect(() => {
+    if (!clip) return;
+    let live = true;
+    const t = setTimeout(() => void pausesOf(clip, threshold, padding).then((k) => live && setKeep(k)).catch(report), 200);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, threshold, padding]);
+  if (!clip) return null;
+  const left = keep?.reduce((sum, [a, b]) => sum + b - a, 0) ?? 0;
+  const gone = clip.out_sec - clip.in_sec - left;
+  const nothing = !keep || gone < 0.05;
+  return (
+    <div className="stack">
+      <Slider label="Cut pauses longer than" id="trim-threshold" value={threshold} min={0.1} max={2} step={0.05} show={`${threshold.toFixed(2)} s`} onChange={setThreshold} />
+      <Slider label="Leave around words" id="trim-padding" value={padding} min={0} max={0.5} step={0.01} show={`${padding.toFixed(2)} s`} onChange={setPadding} />
+      <button type="button" className="primary wide" disabled={nothing} data-testid="remove-pauses" onClick={() => removePauses(clip, keep!)}>
+        {!keep ? "Looking for pauses…" : nothing ? "No such pauses" : `Remove ${gone.toFixed(1)} s of pauses`}
+      </button>
+    </div>
+  );
+}
+
+export const closePanel = () => set({ panel: null });

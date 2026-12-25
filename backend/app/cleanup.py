@@ -7,7 +7,7 @@ import logging
 import os
 import time
 
-from . import storage
+from . import projects, routes_uploads, storage
 from .ingest import transcribe_tasks
 from .storage import (
     AUDIO_EXTS,
@@ -75,9 +75,10 @@ def sweep_orphans() -> dict:
     cache entries that point at missing videos, and extra-audio files not
     referenced by any project. Also deletes old exports and runs the
     pending→stale pass."""
-    counts = {"thumbs": 0, "outputs": 0, "ass": 0, "url_cache": 0, "extras": 0}
+    counts = {"thumbs": 0, "outputs": 0, "ass": 0, "url_cache": 0, "extras": 0, "media": 0}
     try:
         owned = existing_video_ids()
+        used_media, _tracks, project_outputs = projects.references()
         owned_meta = {p.stem for p in storage.UPLOADS_DIR.glob("*.json") if VIDEO_ID_RE.match(p.stem)}
 
         # outputs/ — thumbnails, mp4, ass with dead owners
@@ -89,8 +90,9 @@ def sweep_orphans() -> dict:
             if len(parts) >= 2 and parts[1] not in owned_meta:
                 sprite.unlink()
                 counts["thumbs"] += 1
+        owned_outputs = owned_meta | project_outputs
         for mp4 in storage.OUTPUTS_DIR.glob("*.mp4"):
-            if VIDEO_ID_RE.match(mp4.stem) and mp4.stem not in owned_meta:
+            if VIDEO_ID_RE.match(mp4.stem) and mp4.stem not in owned_outputs:
                 mp4.unlink()
                 counts["outputs"] += 1
         for ass in storage.OUTPUTS_DIR.glob("*.ass"):
@@ -98,7 +100,7 @@ def sweep_orphans() -> dict:
                 ass.unlink()
                 counts["ass"] += 1
         for gif in storage.OUTPUTS_DIR.glob("*.gif"):
-            if VIDEO_ID_RE.match(gif.stem) and gif.stem not in owned_meta:
+            if VIDEO_ID_RE.match(gif.stem) and gif.stem not in owned_outputs:
                 gif.unlink()
                 counts["outputs"] += 1
 
@@ -149,6 +151,18 @@ def sweep_orphans() -> dict:
                     continue
                 p.unlink()
                 counts["extras"] += 1
+
+        routes_uploads.sweep()
+
+        # Media taken in for a project of clips and used by none. The same grace
+        # applies: the project may not be saved yet.
+        for f in storage.UPLOADS_DIR.glob("*.json"):
+            if not VIDEO_ID_RE.match(f.stem) or f.stem in used_media or f.stem in transcribe_tasks:
+                continue
+            if now - f.stat().st_mtime < EXTRA_GRACE_SEC or not projects.is_media_only(f.stem):
+                continue
+            projects.delete_media(f.stem)
+            counts["media"] += 1
     except Exception as exc:  # pragma: no cover
         log.warning("orphan_sweep failed: %s", exc)
 

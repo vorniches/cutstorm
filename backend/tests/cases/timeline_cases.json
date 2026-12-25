@@ -1,0 +1,34 @@
+{
+  "place": [
+    {"name": "cuts fall on frames", "fps": [30, 1],
+     "clips": [{"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 1.01},
+               {"id": "b", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 3, "out_sec": 3.5}],
+     "frames": [[0, 30], [30, 15]]},
+    {"name": "ntsc rate", "fps": [30000, 1001],
+     "clips": [{"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 10},
+               {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 0, "out_sec": 0.001}],
+     "frames": [[0, 300], [300, 1]]}
+  ],
+  "captions": [
+    {"name": "a word on a split goes to the clip with more of it", "fps": [10, 1],
+     "clips": [{"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 1},
+               {"id": "b", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 2}],
+     "transcript": {"aaaaaaaaaaaaaaaa": [{"start": 0.2, "end": 1.8, "text": "one two three", "words": [
+        {"start": 0.2, "end": 0.6, "text": "one"}, {"start": 0.8, "end": 1.3, "text": "two"}, {"start": 1.4, "end": 1.8, "text": "three"}]}]},
+     "expected": [{"start": 0.2, "end": 1.0, "text": "one", "words": [[0.2, 0.6, "one"]]},
+                  {"start": 1.0, "end": 1.8, "text": "two three", "words": [[1.0, 1.3, "two"], [1.4, 1.8, "three"]]}]},
+    {"name": "clips moved around take their words with them", "fps": [10, 1],
+     "clips": [{"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 5, "out_sec": 6},
+               {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 0, "out_sec": 1}],
+     "transcript": {"aaaaaaaaaaaaaaaa": [{"start": 0, "end": 1, "text": "gone", "words": []}, {"start": 5.2, "end": 5.7, "text": "late", "words": []}],
+                    "bbbbbbbbbbbbbbbb": [{"start": 0.1, "end": 3, "text": "typed by hand", "words": []}]},
+     "expected": [{"start": 0.2, "end": 0.7, "text": "late", "words": []},
+                  {"start": 1.1, "end": 2.0, "text": "typed by hand", "words": []}]}
+  ],
+  "framed": [
+    {"name": "wide into tall, centre", "args": [[1920, 1080], [1080, 1920], "fill", 50, 50, 1], "rect": [-1166.6667, 0, 3413.3333, 1920]},
+    {"name": "wide into tall, left", "args": [[1920, 1080], [1080, 1920], "fill", 0, 50, 1], "rect": [0, 0, 3413.3333, 1920]},
+    {"name": "wide into tall with bars", "args": [[1920, 1080], [1080, 1920], "fit", 50, 50, 1], "rect": [0, 656.25, 1080, 607.5]},
+    {"name": "zoomed", "args": [[1080, 1920], [1080, 1920], "fill", 100, 0, 2], "rect": [-1080, 0, 2160, 3840]}
+  ]
+}

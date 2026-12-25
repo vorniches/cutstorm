@@ -8,11 +8,12 @@ import os
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 
-from . import storage, ws
+from . import light, storage, ws
 from .models import ExtraAudioResponse, Segment, TranscribeResponse
 from .storage import (
     AUDIO_EXTS,
@@ -87,6 +88,9 @@ def _ensure_preview(video_id: str, src: Path) -> None:
 # pool — transcribe_stream polls the flag between segments.
 transcribe_tasks: dict[str, tuple[asyncio.Task, dict]] = {}
 
+# Transcriptions wait for each other: one already uses the whole machine.
+_whisper_queue = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whisper")
+
 
 def _cancel_transcribes(except_video_id: str | None = None) -> None:
     """Flip the cancel flag + task.cancel() for every in-flight transcribe
@@ -151,6 +155,8 @@ async def _run_transcribe_stream(
         ws.push(jid, {"phase": phase, "percent": percent, "video_id": video_id})
 
     def worker() -> tuple[list[Segment], str | None]:
+        if cancelled["v"]:
+            return [], None
         return transcribe_stream(
             media,
             language=language,
@@ -161,7 +167,7 @@ async def _run_transcribe_stream(
         )
 
     try:
-        segments, detected = await asyncio.to_thread(worker)
+        segments, detected = await asyncio.get_running_loop().run_in_executor(_whisper_queue, worker)
     except asyncio.CancelledError:
         cancelled["v"] = True
         log.info("bg.transcribe cancelled video_id=%s", video_id)
@@ -341,23 +347,62 @@ async def finalize_uploaded_media(
         atomic_write_text(meta_file, json.dumps(initial_meta))
 
     if generate_subs:
-        loop = asyncio.get_running_loop()
-        cancel_flag: dict = {"v": False}
-        task = loop.create_task(_run_transcribe_stream(
-            video_id=video_id,
-            media=final,
-            language=language,
-            model=model,
-            jid=jid,
-            cache_key=cache_key,
-            cancelled=cancel_flag,
-        ))
-        transcribe_tasks[video_id] = (task, cancel_flag)
+        _start_transcription(video_id, final, language, model, jid, cache_key)
         log.info("finalize.bg_started video_id=%s", video_id)
     else:
         log.info("finalize.subs_disabled video_id=%s", video_id)
 
     return immediate
+
+
+def _start_transcription(
+    video_id: str, media: Path, language: str | None, model: str | None, jid: str | None, cache_key: str,
+) -> None:
+    cancel_flag: dict = {"v": False}
+    task = asyncio.get_running_loop().create_task(_run_transcribe_stream(
+        video_id=video_id, media=media, language=language, model=model,
+        jid=jid, cache_key=cache_key, cancelled=cancel_flag,
+    ))
+    transcribe_tasks[video_id] = (task, cancel_flag)
+
+
+async def add_media(tmp_path: Path, ext: str, filename: str | None) -> str:
+    """Take in a file for a project made of clips. Returns its media id.
+
+    A file that is here already keeps its transcript, and stays a project of its
+    own if it was one."""
+    media_id, _final, info = await asyncio.to_thread(_store_media, tmp_path, ext, filename)
+    with meta_lock:
+        if not meta_path(media_id).exists():
+            meta = TranscribeResponse(
+                video_id=media_id, duration=info.duration, width=info.width, height=info.height,
+                segments=[], original_filename=filename, is_audio_only=info.is_audio_only,
+                status="done", percent=100,
+            ).model_dump(mode="json")
+            meta |= {"media_only": True, "_cache_key": "__no_subs__"}
+            atomic_write_text(meta_path(media_id), json.dumps(meta))
+    light.ensure(media_id)
+    return media_id
+
+
+def transcribe_media(media_id: str, language: str | None, model: str | None) -> bool:
+    """Queue a new transcription of a media file. False when it has no sound."""
+    media = find_media_file(media_id)
+    if media is None:
+        raise HTTPException(status_code=404, detail="video not found")
+    if not probe(media).has_audio:
+        return False
+    running = transcribe_tasks.get(media_id)
+    if running is not None and not running[0].done():
+        running[1]["v"] = True
+        running[0].cancel()
+    cache_key = json.dumps({"model": model, "language": language}, sort_keys=True)
+    update_meta(media_id, {
+        "segments": [], "status": "pending", "percent": 0, "error": None, "model": model,
+        "job_id": media_id, "_cache_key": "__pending__",
+    })
+    _start_transcription(media_id, media, language, model, media_id, cache_key)
+    return True
 
 
 def store_extra_audio(file: UploadFile) -> ExtraAudioResponse:

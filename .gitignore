@@ -43,3 +43,4 @@ frontend/e2e/output/
 data/fonts/
 data/cutstorm-native.log
 *.tsbuildinfo
+data/projects/

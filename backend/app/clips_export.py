@@ -1,0 +1,342 @@
+"""Rendering an output made of clips.
+
+The picture: each clip is decoded by its own ffmpeg, one after another, straight
+into the size and frame rate of the output, and the raw frames go through a pipe
+to the ffmpeg that encodes. So a hundred clips need no more memory than one, and
+every clip has exactly the frames `timeline.place` gave it.
+
+The sound is put together beforehand, sample by sample, from the same places.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import tempfile
+import threading
+from fractions import Fraction
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from . import canvas as canvas_mod, renderer, timeline
+from .canvas import hex_to_ffmpeg_color
+from .export_jobs import ExportJob
+from .ffmpeg_graph import audio_mix, to_sdr
+from .models import Canvas, Segment
+from .projects import Clip, Output, Project, Track
+from .storage import find_extra_audio, find_media_file
+from .timeline import Placed
+from .transcribe import ProbeInfo, probe
+from .video_codec import h264_args
+
+log = logging.getLogger("cutstorm")
+
+RATE = 48000
+# A sound that starts or stops abruptly at a cut clicks.
+FADE = int(RATE * 0.005)
+ANCHORS = {"left": (0.0, 50.0), "right": (100.0, 50.0), "top": (50.0, 0.0), "bottom": (50.0, 100.0)}
+
+
+class MissingMedia(Exception):
+    """A file of the project is no longer on the server."""
+
+
+def target_size(canvas: Canvas, first: ProbeInfo) -> tuple[int, int]:
+    resolved = canvas_mod.resolve(canvas, first.width, first.height)
+    return resolved.target_w, resolved.target_h
+
+
+def output_fps(infos: list[ProbeInfo]) -> Fraction:
+    rates = [i.fps or Fraction(renderer.RENDER_FPS) for i in infos if not i.is_audio_only]
+    return max(rates, default=Fraction(30))
+
+
+def clip_filter(canvas: Canvas, clip: Clip, info: ProbeInfo, target: tuple[int, int]) -> str:
+    """Filters that bring the source picture of a clip into the output frame."""
+    steps: list[str] = []
+    w, h = info.width, info.height
+    mode, x, y, zoom = "fit", 50.0, 50.0, 1.0
+    if clip.frame is not None:
+        mode, x, y, zoom = clip.frame.mode, clip.frame.x, clip.frame.y, clip.frame.zoom
+    elif canvas.mode == "custom":
+        c = canvas.custom
+        cw, ch = max(2, round(w * c.w_pct / 100)), max(2, round(h * c.h_pct / 100))
+        steps.append(f"crop={cw}:{ch}:{round(w * c.x_pct / 100)}:{round(h * c.y_pct / 100)}:exact=1")
+        w, h = cw, ch
+    elif w * target[1] > h * target[0]:
+        # Without a frame of its own a wide picture is cropped and a narrow one gets bars.
+        mode = "fill"
+        x, y = ANCHORS.get(canvas.crop_anchor, (50.0, 50.0))
+
+    left, top, sw, sh = timeline.framed((w, h), target, mode, x, y, zoom)
+    seen_w, seen_h = min(sw, target[0]), min(sh, target[1])
+    crop_w, crop_h = min(w, round(seen_w * w / sw)), min(h, round(seen_h * h / sh))
+    if (crop_w, crop_h) != (w, h):
+        steps.append(
+            f"crop={crop_w}:{crop_h}:{min(w - crop_w, round(max(0, -left) * w / sw))}"
+            f":{min(h - crop_h, round(max(0, -top) * h / sh))}:exact=1"
+        )
+    out_w, out_h = (min(t, max(2, round(v / 2) * 2)) for v, t in ((seen_w, target[0]), (seen_h, target[1])))
+    steps.append(f"scale={out_w}:{out_h}:out_color_matrix=bt709:out_range=tv")
+    if (out_w, out_h) != target:
+        steps.append(
+            f"pad={target[0]}:{target[1]}:{(target[0] - out_w) // 2}:{(target[1] - out_h) // 2}"
+            f":{hex_to_ffmpeg_color(canvas.bg_color)}"
+        )
+    return ",".join([*(to_sdr() if info.hdr else []), *steps, "setsar=1", "format=yuv420p"])
+
+
+class PictureFeed:
+    """Writes the frames of all clips into a pipe, from a thread."""
+
+    def __init__(
+        self, placed: list[Placed], media: dict[str, tuple[Path, ProbeInfo]], canvas: Canvas,
+        target: tuple[int, int], job: ExportJob, on_frames: Callable[[int], None],
+    ) -> None:
+        self.placed, self.media, self.canvas, self.target = placed, media, canvas, target
+        self.job, self.on_frames = job, on_frames
+        self.error: Exception | None = None
+        self.read_fd, self._write_fd = os.pipe()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="picture-feed")
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def finish(self) -> None:
+        self._thread.join()
+        if self.error is not None:
+            raise self.error
+
+    def _run(self) -> None:
+        try:
+            with os.fdopen(self._write_fd, "wb", buffering=0) as pipe:
+                done = 0
+                for p in self.placed:
+                    self._clip(p, pipe)
+                    done += p.frames
+                    self.on_frames(done)
+        except BrokenPipeError:
+            pass  # the encoder stopped, and says why itself
+        except Exception as exc:
+            self.error = exc
+
+    def _command(self, p: Placed) -> list[str]:
+        path, info = self.media[p.clip.media_id]
+        w, h = self.target
+        cmd = ["ffmpeg", "-nostats", "-loglevel", "error", "-nostdin"]
+        if info.is_audio_only:
+            cmd += ["-f", "lavfi", "-i", f"color=c={hex_to_ffmpeg_color(self.canvas.bg_color)}:s={w}x{h}:r={p.fps}"]
+            chain = "format=yuv420p"
+        else:
+            cmd += ["-ss", f"{p.clip.in_sec:.6f}", "-i", str(path), "-map", "0:v:0"]
+            chain = f"fps={p.fps}:start_time=0," + clip_filter(self.canvas, p.clip, info, self.target)
+        return [*cmd, "-vf", chain, "-frames:v", str(p.frames), "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
+
+    def _clip(self, p: Placed, pipe) -> None:
+        self.job.raise_if_cancelled()
+        size = self.target[0] * self.target[1] * 3 // 2
+        with tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(self._command(p), stdout=subprocess.PIPE, stderr=err)
+            self.job.track(proc)
+            assert proc.stdout is not None
+            last, written = None, 0
+            try:
+                while written < p.frames:
+                    frame = proc.stdout.read(size)
+                    if len(frame) < size:
+                        break
+                    _write_all(pipe, frame)
+                    last, written = frame, written + 1
+            finally:
+                proc.stdout.close()
+                if written < p.frames and proc.poll() is None:
+                    proc.wait() if last else proc.kill()
+                proc.wait()
+            self.job.raise_if_cancelled()
+            if written == 0:
+                err.seek(0)
+                raise RuntimeError(f"no picture in clip {p.clip.id}: {err.read().decode('utf-8', 'replace')[-500:]}")
+        # The source can end a frame or two before its stated length.
+        for _ in range(p.frames - written):
+            _write_all(pipe, last)
+
+
+def _write_all(pipe, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[pipe.write(view):]
+
+
+def _decode(path: Path, start: float, end: float, folder: Path, job: ExportJob) -> np.ndarray:
+    """The sound of a file between two times: 48 kHz, two channels, 16 bit."""
+    fd, name = tempfile.mkstemp(suffix=".raw", dir=folder)
+    os.close(fd)
+    raw = Path(name)
+    proc = subprocess.Popen(
+        ["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin",
+         "-ss", f"{start:.6f}", "-t", f"{end - start:.6f}", "-i", str(path),
+         "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "2", "-ar", str(RATE), "-f", "s16le", str(raw)],
+        stderr=subprocess.PIPE,
+    )
+    job.track(proc)
+    _, err = proc.communicate()
+    job.raise_if_cancelled()
+    if proc.returncode != 0:
+        raise RuntimeError(f"reading the sound of {path.name} failed: {err.decode('utf-8', 'replace')[-500:]}")
+    if raw.stat().st_size < 4:
+        return np.zeros((0, 2), dtype=np.int16)
+    return np.memmap(raw, dtype=np.int16, mode="r").reshape(-1, 2)
+
+
+def build_sound(
+    placed: list[Placed], project: Project, output: Output,
+    media: dict[str, tuple[Path, ProbeInfo]], folder: Path, job: ExportJob,
+) -> Path | None:
+    """The sound of the clips with their linked tracks, as one raw file. None when there is none."""
+    span: dict[str, tuple[float, float]] = {}
+    for p in placed:
+        a, b = span.get(p.clip.media_id, (p.clip.in_sec, p.clip.out_sec))
+        span[p.clip.media_id] = min(a, p.clip.in_sec), max(b, p.clip.out_sec)
+
+    lanes: dict[str, list[tuple[np.ndarray, float]]] = {}
+    for media_id, (start, end) in span.items():
+        path, info = media[media_id]
+        # A frame more than asked for: clip lengths are rounded to frames.
+        end += 0.1
+        lanes[media_id] = []
+        if info.has_audio and output.source_volume > 0:
+            lanes[media_id].append((_decode(path, start, end, folder, job), output.source_volume))
+        for t in project.source(media_id).linked_tracks:
+            lanes[media_id].append((_decode(_track_file(t), start, end, folder, job), t.volume))
+    if not any(lanes.values()):
+        return None
+
+    out = folder / "sound.f32"
+    with out.open("wb") as f:
+        for i, p in enumerate(placed):
+            first, last = (round(Fraction(n) / p.fps * RATE) for n in (p.first_frame, p.first_frame + p.frames))
+            mix = np.zeros((last - first, 2), dtype=np.float32)
+            offset = round((p.clip.in_sec - span[p.clip.media_id][0]) * RATE)
+            for samples, volume in lanes[p.clip.media_id]:
+                part = samples[offset:offset + len(mix)]
+                mix[:len(part)] += part.astype(np.float32) / 32768 * (volume * p.clip.volume)
+            fade = min(FADE, len(mix) // 2)
+            ramp = np.linspace(0, 1, fade, dtype=np.float32)[:, None]
+            if fade and i > 0 and not timeline.continues(placed[i - 1].clip, p.clip):
+                mix[:fade] *= ramp
+            if fade and i + 1 < len(placed) and not timeline.continues(p.clip, placed[i + 1].clip):
+                mix[-fade:] *= ramp[::-1]
+            mix.tofile(f)
+    return out
+
+
+def _track_file(track: Track) -> Path:
+    path = find_extra_audio(track.id)
+    if path is None:
+        raise MissingMedia(f"The audio track {track.name or track.id} is no longer on the server. Add it again.")
+    return path
+
+
+def open_media(output: Output) -> dict[str, tuple[Path, ProbeInfo]]:
+    media: dict[str, tuple[Path, ProbeInfo]] = {}
+    for clip in output.clips:
+        if clip.media_id in media:
+            continue
+        path = find_media_file(clip.media_id)
+        if path is None:
+            raise MissingMedia("A video used here is no longer on the server. Add it again.")
+        media[clip.media_id] = path, probe(path)
+    return media
+
+
+def render(
+    project: Project,
+    output: Output,
+    transcript: Callable[[str], list[Segment]],
+    out: Path,
+    render_url: str,
+    on_progress: Callable[[int], None],
+    job: ExportJob,
+) -> None:
+    """Render an output of any number of clips into an mp4. Blocking."""
+    media = open_media(output)
+    clips = timeline.merged(output.clips)
+    fps = output_fps([info for _path, info in media.values()])
+    placed = timeline.place(clips, fps)
+    first = media[clips[0].media_id][1]
+    canvas = output.canvas
+    if first.is_audio_only and canvas.preset == "source":
+        canvas = canvas.model_copy(update={"preset": "9:16"})
+    target = target_size(canvas, first)
+    frames = sum(p.frames for p in placed)
+
+    segments: list[Segment] = []
+    if output.captions.enabled:
+        if output.captions.track == "clips":
+            segments = timeline.captions(placed, transcript)
+        else:
+            segments = project.track_segments.get(output.captions.track, [])
+    overlay = output.watermark or any(s.text.strip() for s in segments)
+
+    with tempfile.TemporaryDirectory(prefix="cutstorm-export-") as tmp:
+        sound = build_sound(placed, project, output, media, Path(tmp), job)
+        report = (lambda n: None) if overlay else (lambda n: on_progress(min(99, n * 100 // frames)))
+        feed = PictureFeed(placed, media, canvas, target, job, report)
+        cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error",
+               "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{target[0]}x{target[1]}",
+               "-framerate", str(fps), "-i", f"pipe:{feed.read_fd}"]
+        inputs = 1
+        if overlay:
+            cmd += ["-f", "image2pipe", "-framerate", str(fps), "-i", "pipe:0"]
+            inputs += 1
+        if sound is not None:
+            cmd += ["-f", "f32le", "-ar", str(RATE), "-ac", "2", "-i", str(sound)]
+            inputs += 1
+        extras = [(_track_file(t), t.volume) for t in output.tracks]
+        for path, _volume in extras:
+            cmd += ["-i", str(path)]
+        audio_chain, audio_args = audio_mix(
+            source=inputs - 1 if sound is not None else None, source_volume=1.0,
+            extras=extras, first_extra=inputs,
+        )
+        picture = "[0:v][1:v]overlay=format=auto[v]" if overlay else "[0:v]null[v]"
+        cmd += ["-filter_complex", ";".join(filter(None, [picture, audio_chain])), "-map", "[v]", *audio_args,
+                *h264_args(*target, fps), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                # Counted, not "-shortest", which can drop the last frames.
+                "-frames:v", str(frames), "-t", f"{float(frames / fps):.6f}", str(out)]
+        log.info("clips_export clips=%d frames=%d fps=%s target=%dx%d overlay=%s", len(clips), frames, fps, *target, overlay)
+        feed.start()
+        try:
+            if overlay:
+                captions = output.captions
+                state = renderer.build_render_state(
+                    segments, captions.style, captions.position, captions.size, canvas,
+                    *target, float(frames / fps), False, watermark=output.watermark,
+                )
+                renderer.run_with_overlay(
+                    cmd, state, fps=fps, segments=segments, style=captions.style,
+                    on_progress=on_progress, render_url=render_url, job=job, pass_fds=(feed.read_fd,),
+                )
+            else:
+                _run(cmd, feed.read_fd, job)
+        except Exception:
+            job.raise_if_cancelled()
+            if feed.error is not None:
+                raise feed.error
+            raise
+        feed.finish()
+    on_progress(100)
+
+
+def _run(cmd: list[str], read_fd: int, job: ExportJob) -> None:
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, pass_fds=(read_fd,))
+        os.close(read_fd)
+        job.track(proc)
+        code = proc.wait()
+        job.raise_if_cancelled()
+        if code != 0:
+            err.seek(0)
+            raise RuntimeError(f"ffmpeg failed (code {code}):\n{err.read().decode('utf-8', 'replace')[-3000:]}")

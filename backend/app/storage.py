@@ -191,7 +191,8 @@ def referenced_extra_ids() -> set[str]:
                     ids.add(entry)
     except Exception:  # pragma: no cover
         pass
-    return ids
+    from . import projects  # it is built on this module
+    return ids | projects.references()[1]
 
 
 def dir_size_bytes(path: Path) -> int:

@@ -73,6 +73,8 @@ class FetchUrlRequest(BaseModel):
     language: str | None = "ru"
     model: str | None = None
     generate_subs: bool = True
+    # Take the video in as material for a project of clips, not as a project.
+    as_media: bool = False
 
 
 class TranscriptSummary(BaseModel):
@@ -114,6 +116,8 @@ class Style(BaseModel):
     bg_opacity: float = 0.0
     bg_padding: int = 8
     bg_radius: int = 0
+    # The background is as wide as the words, not as the whole box.
+    bg_fit: bool = False
     alignment: Literal["left", "center", "right"] = "center"
     fade_in_ms: int = 0
     fade_out_ms: int = 0

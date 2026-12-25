@@ -19,8 +19,9 @@ from fastapi import FastAPI, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import routes_export, routes_media, routes_projects, routes_transcribe, url_import, ws
+from . import export_jobs, phones, routes_clips, routes_export, routes_media, routes_phones, routes_projects, routes_transcribe, routes_uploads, url_import, ws
 from .cleanup import orphan_loop, sweep_loop, sweep_orphans
+from .ingest import transcribe_tasks
 from .routes_media import FONTS_DIR
 from .security import SameSiteOnly
 from .storage import STATIC_DIR
@@ -51,17 +52,23 @@ async def lifespan(app: FastAPI):
     stale_task = asyncio.create_task(sweep_loop())
     orphan_task = asyncio.create_task(orphan_loop())
     warmup_task = asyncio.create_task(_warmup_whisper())
+    awake_task = asyncio.create_task(phones.stay_awake(lambda: export_jobs.busy() or bool(transcribe_tasks)))
+    if phones.phones.listed():
+        await phones.listener.start(app)
     try:
         yield
     finally:
+        await phones.listener.stop()
+        awake_task.cancel()
         stale_task.cancel()
         orphan_task.cancel()
         warmup_task.cancel()
 
 
 app = FastAPI(title="CutStorm", lifespan=lifespan)
+app.add_middleware(phones.PhoneGate)
 app.add_middleware(SameSiteOnly)
-for module in (routes_transcribe, url_import, routes_projects, routes_media, routes_export):
+for module in (routes_transcribe, url_import, routes_projects, routes_media, routes_export, routes_clips, routes_phones, routes_uploads):
     app.include_router(module.router)
 
 
