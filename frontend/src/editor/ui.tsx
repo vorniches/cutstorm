@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 const PATHS: Record<string, string> = {
+  cut: "M8.5 7.5L20 19M8.5 16.5L20 5M9 6a3 3 0 1 1-6 0a3 3 0 1 1 6 0M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
+  join: "M3 6h7v12H3zM14 6h7v12h-7z", strip: "M3 5h11v4H3zM7 10h14v4H7zM3 15h8v4H3z",
   back: "M15 5l-7 7 7 7", undo: "M4 9h10a6 6 0 0 1 0 12h-3M4 9l5-5M4 9l5 5", redo: "M20 9H10a6 6 0 0 0 0 12h3M20 9l-5-5M20 9l-5 5",
   play: "M7 4l13 8-13 8z", pause: "M7 4v16M17 4v16", split: "M12 3v18M8 8l-4 4 4 4M16 8l4 4-4 4",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13", copy: "M9 9h11v11H9zM15 9V4H4v11h5", plus: "M12 5v14M5 12h14",
@@ -35,15 +37,15 @@ export function Tool({ icon, label, onClick, active, disabled, id }: {
   );
 }
 
-export function Choice<T extends string>({ value, options, onChange, id }: {
-  value: T | null; options: readonly (readonly [T, string])[]; onChange: (v: T) => void; id: string;
+export function Choice<T extends string>({ value, options, onChange, id, icons }: {
+  value: T | null; options: readonly (readonly [T, string])[]; onChange: (v: T) => void; id: string; icons?: Record<T, string>;
 }) {
   return (
     <div className="choice" role="radiogroup" data-testid={id}>
       {options.map(([v, label]) => (
         <button key={v} type="button" role="radio" aria-checked={v === value} className={v === value ? "active" : ""}
           onClick={() => onChange(v)} data-testid={`${id}-${v}`}>
-          {label}
+          {icons && <Icon name={icons[v]} size={16} />}{label}
         </button>
       ))}
     </div>

@@ -36,7 +36,8 @@ export const transcript = SENTENCES.map((text, i) => {
 export const test = base.extend<{ calm: void }>({
   calm: [async ({ page }, use) => {
     const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    // WebKit's words for a request cut off by leaving the page. All of ours go to our own server.
+    page.on("pageerror", (e) => e.message.endsWith("due to access control checks.") || errors.push(e.message));
     await use();
     expect(errors).toEqual([]);
   }, { auto: true }],

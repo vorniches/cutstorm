@@ -15,6 +15,7 @@ import { Choice, Icon, useWide } from "./ui";
 
 const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", pauses: "Pauses" };
 const VIEWS = [["cut", "Cut"], ["join", "Join"], ["edit", "Edit"]] as const;
+const VIEW_ICONS = { cut: "cut", join: "join", edit: "strip" };
 
 const touch = matchMedia("(pointer: coarse)").matches;
 
@@ -77,6 +78,8 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   const shown = wide ? (view === "export" ? null : tab) : panel;
   const openOutput = (id: string) => go("edit", { outputId: id });
 
+  const pages = <Choice id="view" value={view === "export" ? null : view as "cut"} options={VIEWS} icons={wide ? VIEW_ICONS : undefined} onChange={(v) => go(v as View)} />;
+
   return (
     <div className={`editor ${wide ? "wide" : "narrow"} view-${view}${editedOn ? " readonly" : ""}`} data-testid="editor" data-view={view}>
       <header className="topbar">
@@ -84,7 +87,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
           {wide ? <img src={logoUrl} alt="Cut/Storm" height={26} /> : <Icon name="back" />}
         </button>
         {wide && <input className="project-name" value={name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label="Project name" data-testid="project-name" />}
-        <Choice id="view" value={view === "export" ? null : view as "cut"} options={VIEWS} onChange={(v) => go(v as View)} />
+        {!wide && pages}
         <button type="button" className="icon" onClick={undo} disabled={!canUndo || !!editedOn} aria-label="Undo" data-testid="undo"><Icon name="undo" /></button>
         <button type="button" className="icon" onClick={redo} disabled={!canRedo || !!editedOn} aria-label="Redo" data-testid="redo"><Icon name="redo" /></button>
         {wide && <>
@@ -148,6 +151,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
           </aside>
         )}
       </>}
+      {wide && <nav className="pages">{pages}</nav>}
     </div>
   );
 }
