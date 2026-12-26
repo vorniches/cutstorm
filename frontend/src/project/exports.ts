@@ -49,10 +49,12 @@ export function followExports(id: string): () => void {
   const unsubscribe = useEditor.subscribe((s, before) => {
     if (s.saving === "saved" && before.saving !== "saved") refresh();
   });
+  window.addEventListener("cutstorm:watermark", refresh);
   return () => {
     live = false;
     stop();
     unsubscribe();
+    window.removeEventListener("cutstorm:watermark", refresh);
     toSave.clear();
     useExports.setState({ records: {} });
   };

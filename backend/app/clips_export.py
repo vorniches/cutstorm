@@ -375,6 +375,7 @@ def render(
     render_url: str,
     on_progress: Callable[[int], None],
     job: ExportJob,
+    watermark: bool,
 ) -> None:
     """Render an output of any number of clips into an mp4. Blocking."""
     media = open_media(output)
@@ -398,7 +399,7 @@ def render(
             segments = project.track_segments.get(output.captions.track, [])
             if any(t.id == output.captions.track for t in output.tracks):
                 segments = timeline.track_captions(pins.tracks(output.tracks), output.captions.track, segments)
-    overlay = output.watermark or any(s.text.strip() for s in segments)
+    overlay = watermark or any(s.text.strip() for s in segments)
 
     with tempfile.TemporaryDirectory(prefix="cutstorm-export-") as tmp:
         # Sound that only plays from beginning to end is mixed in by ffmpeg, as ever.
@@ -442,7 +443,7 @@ def render(
                 captions = output.captions
                 state = renderer.build_render_state(
                     segments, captions.style, captions.position, captions.size, canvas,
-                    *target, float(frames / fps), False, watermark=output.watermark,
+                    *target, float(frames / fps), False, watermark=watermark,
                 )
                 renderer.run_with_overlay(
                     cmd, state, fps=fps, segments=segments, style=captions.style,

@@ -61,7 +61,7 @@ def clip(media_id: str, a: float, b: float, **more) -> dict:
 
 def project(outputs: list[dict], **more) -> dict:
     used = dict.fromkeys(c["media_id"] for o in outputs for c in o["clips"])
-    plain = {"watermark": False, "captions": {"enabled": False}, "canvas": {"preset": "9:16"}}
+    plain = {"captions": {"enabled": False}, "canvas": {"preset": "9:16"}}
     return {"id": PROJECT, "name": "p", "sources": [{"media_id": m} for m in used],
             "outputs": [{**plain, **o} for o in outputs], **more}
 
@@ -101,11 +101,12 @@ def pitch(samples: np.ndarray) -> float:
     return float(np.fft.rfftfreq(len(samples), 1 / 48000)[spectrum.argmax()])
 
 
-@pytest.mark.parametrize("watermark", [False, True])
-def test_colours_stay_as_they_are(client, data, watermark, overlay_page):
+@pytest.mark.parametrize("on", [False, True])
+def test_colours_stay_as_they_are(client, data, on, watermark, overlay_page):
+    watermark(on)
     tagged = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709"]
     a = media(data, "a" * 16, "-f", "lavfi", "-i", "color=c=0xCC9980:s=1080x1920:r=30:d=1", *tagged, "-c:v", "libx264")
-    out = {"id": OUT1, "clips": [clip(a, 0, 0.4), clip(a, 0.5, 1)], "watermark": watermark}
+    out = {"id": OUT1, "clips": [clip(a, 0, 0.4), clip(a, 0.5, 1)]}
     assert export(client, project([out]))[OUT1]["state"] == "done"
 
     def planes(path):
@@ -257,7 +258,7 @@ def test_an_older_project_opens_as_one_clip_and_still_answers_the_old_api(client
 
     assert save(client, got).status_code == 200
     after = client.get(f"/api/transcripts/{vid}").json()["project"]
-    for key in ("audio", "subtitle_track", "extra_segments", "watermark", "canvas", "preset"):
+    for key in ("audio", "subtitle_track", "extra_segments", "canvas", "preset"):
         assert after[key] == before[key], key
 
     # The present editor still saves, and the new form sees it.

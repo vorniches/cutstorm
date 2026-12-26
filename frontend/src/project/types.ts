@@ -147,7 +147,6 @@ export type Output = {
   source_volume: number;
   source_muted?: boolean;
   loop: boolean;
-  watermark: boolean;
   even_volume: boolean;
   inserts: Insert[];
   effects: Effect[];
@@ -217,13 +216,15 @@ export type ExportRecord = {
 };
 
 /** What the first video of a new project looks like. */
-export type Look = Pick<Output, "canvas" | "captions" | "watermark">;
+export type Look = Pick<Output, "canvas" | "captions">;
 
 /** Choices that every project and every device shares. */
 export type Settings = {
   export: { format: ExportFormat; gif_quality: GifQuality };
   look: Look | null;
   pauses: { threshold_sec: number; padding_sec: number };
+  /** The mark on every export. */
+  watermark: boolean;
 };
 
 /** 16 hex characters. `crypto.randomUUID` is missing on plain HTTP. */

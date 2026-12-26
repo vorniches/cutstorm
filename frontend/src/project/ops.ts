@@ -51,7 +51,7 @@ export function newOutput(
   return {
     id: newId(), name, clips, captions,
     canvas: (sound ? like : shaped)?.canvas ?? canvasOf(sound ? "9:16" : preset, sound ? "#00B140" : "#000000"),
-    tracks: [], source_volume: like?.source_volume ?? 1, loop: false, watermark: (like ?? look)?.watermark ?? true, even_volume: false, inserts: [], effects: [],
+    tracks: [], source_volume: like?.source_volume ?? 1, loop: false, even_volume: false, inserts: [], effects: [],
   };
 }
 
@@ -118,7 +118,7 @@ export function applyLook(p: Project, id: string): Project {
   return {
     ...p,
     outputs: p.outputs.map((o) => ({
-      ...o, canvas: from.canvas, watermark: from.watermark, captions: { ...from.captions, track: o.captions.track },
+      ...o, canvas: from.canvas, captions: { ...from.captions, track: o.captions.track },
     })),
   };
 }

@@ -138,7 +138,7 @@ function SameForAll() {
   const output = useEditor(currentOutput)!;
   const many = useEditor((s) => s.project!.outputs.length > 1);
   const usual = useSettings((s) => s.look);
-  const look: Look = { canvas: output.canvas, captions: { ...output.captions, track: "clips" }, watermark: output.watermark };
+  const look: Look = { canvas: output.canvas, captions: { ...output.captions, track: "clips" } };
   return (
     <div className="stack">
       {many && <button type="button" className="wide" data-testid="apply-to-all" onClick={() => {
@@ -147,7 +147,7 @@ function SameForAll() {
       }}>Use this format and captions for all videos</button>}
       <button type="button" className="wide" data-testid="keep-look" disabled={same(usual, look)} onClick={() => {
         keepSettings({ look });
-        notify("New projects will start with this format, these captions and this choice of the mark.");
+        notify("New projects will start with this format and these captions.");
       }}>{same(usual, look) ? "New projects start like this" : "Start new projects like this"}</button>
     </div>
   );
@@ -212,7 +212,6 @@ export function FramePanel() {
           ))}
         </div>
       )}
-      <Toggle label="Cut/Storm mark in the corner" id="watermark-toggle" value={output.watermark} onChange={(watermark) => editOutput((o) => ({ ...o, watermark }))} />
       <SameForAll />
     </OneStep>
   );

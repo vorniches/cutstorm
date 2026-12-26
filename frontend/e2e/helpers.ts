@@ -85,6 +85,13 @@ export async function panel(page: Page, name: "words" | "captions" | "frame" | "
   await expect(page.getByTestId("panel")).toHaveAttribute("data-panel", name);
 }
 
+/** Flips the switch of the watermark the way the editor does: from a page. */
+export async function watermark(page: Page, on: boolean): Promise<void> {
+  const base = test.info().project.use.baseURL!;
+  const r = await page.request.put("/api/settings/watermark", { data: { on }, headers: { origin: new URL(base).origin } });
+  expect(r.ok()).toBe(true);
+}
+
 export async function closePanel(page: Page): Promise<void> {
   if (isPhone(page)) await page.getByTestId("close-panel").click();
 }

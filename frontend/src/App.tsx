@@ -10,6 +10,7 @@ import { Editor } from "./editor/Editor";
 import { Home } from "./editor/Home";
 import { claim, PairPage, PhonePanel } from "./editor/Phones";
 import { addMore } from "./editor/actions";
+import { SettingsButton, SettingsDialog } from "./editor/Settings";
 import { RenderPage } from "./editor/RenderPage";
 import { Icon, isMediaFile } from "./editor/ui";
 import { loadFonts } from "./fonts";
@@ -124,11 +125,15 @@ function Main() {
         <div className="shell">
           <header className="topbar">
             <img src={logoUrl} alt="Cut/Storm" height={26} />
-            {local && <button type="button" onClick={() => setPhones(true)} data-testid="phone-button"><Icon name="phone" size={18} />Phone</button>}
+            <div className="row">
+              <SettingsButton label />
+              {local && <button type="button" onClick={() => setPhones(true)} data-testid="phone-button"><Icon name="phone" size={18} />Phone</button>}
+            </div>
           </header>
           <Home />
         </div>
       )}
+      <SettingsDialog />
       {phones && <PhonePanel onClose={() => setPhones(false)} />}
       {notice && <div className="toast" role="alert" onClick={() => notify(null)} data-testid="toast">{notice}</div>}
     </>

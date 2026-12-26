@@ -237,7 +237,6 @@ class Output(BaseModel):
     source_volume: float = Field(default=1.0, ge=0.0, le=2.0)
     source_muted: bool = False
     loop: bool = False
-    watermark: bool = True
     # New clips get the volume that makes them as loud as the others.
     even_volume: bool = False
     # What lies over the clips. An item pinned to a clip that is not there is left out.
@@ -467,7 +466,6 @@ def from_media(project_id: str, media: dict) -> Project:
             tracks=laid,
             source_volume=audio.source_volume,
             loop=trim.loop,
-            watermark=state.watermark if state.watermark is not None else True,
         )],
         track_segments=segments,
     )
@@ -500,6 +498,5 @@ def to_state(project: Project) -> ProjectState | None:
         updated_at=project.updated_at,
         extra_segments=project.track_segments,
         subtitle_track=captions.track if captions.track != "clips" else source.caption_track,
-        watermark=output.watermark,
         preset=project.preset,
     )

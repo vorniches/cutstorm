@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
-from . import clips_export, export_jobs, light, live, projects, renderer, silence, sound, storage, takes, timeline, ws
+from . import clips_export, export_jobs, light, live, projects, renderer, settings, silence, sound, storage, takes, timeline, ws
 from .ingest import add_picture, transcribe_media, transcribe_tasks
 from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim, Word
 from .projects import Output, Project
@@ -443,7 +443,7 @@ def _report(output_id: str, job: export_jobs.ExportJob, **change) -> None:
     ws.push(EXPORTS_CHANNEL, {"phase": "export", **record})
 
 
-def _signature(project: Project, output: Output) -> str:
+def _signature(project: Project, output: Output, watermark: bool) -> str:
     """Changes when a new export of the output would look or sound different."""
     used = {c.media_id for c in output.clips}
     words = [[s.model_dump() for s in _transcripts(project)(m)] for m in sorted(used)] if output.captions.enabled else []
@@ -455,6 +455,7 @@ def _signature(project: Project, output: Output) -> str:
         for end in ("start", "end"):
             if isinstance(t[end], dict):
                 t[end].pop("was", None)
+    data["watermark"] = watermark
     data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
     data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -492,11 +493,10 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
             ExtraTrackRef(id=t.id, volume=t.volume, name=t.name, duration=t.duration)
             for t in [*source.linked_tracks, *output.tracks]
         ]),
-        watermark=output.watermark,
     )
 
 
-def _render(project: Project, output: Output, fmt: str, quality: str, render_url: str, job: export_jobs.ExportJob) -> None:
+def _render(project: Project, output: Output, fmt: str, quality: str, render_url: str, job: export_jobs.ExportJob, watermark: bool) -> None:
     oid = output.id
     project, output = project.as_heard(output)
     _report(oid, job, state="running")
@@ -525,11 +525,11 @@ def _render(project: Project, output: Output, fmt: str, quality: str, render_url
             raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
         # What can be seen through needs the background laid under it.
         if request is not None and not probe(media).alpha:
-            render_plan(plan_export(request, media), request, part, render_url, on_progress, job)
+            render_plan(plan_export(request, media), request, part, render_url, on_progress, job, watermark)
         elif output.loop:
             raise ValueError("Loop works with a single clip that has no moves and nothing over it. Turn it off, or leave one clip.")
         else:
-            clips_export.render(project, output, _transcripts(project), part, render_url, on_progress, job)
+            clips_export.render(project, output, _transcripts(project), part, render_url, on_progress, job, watermark)
         if fmt == "gif":
             _encode_gif(part, gif_output_path(oid), quality, job)
         part.replace(out)
@@ -558,6 +558,7 @@ def start_exports(project_id: str, req: ExportOutputs, request: Request) -> list
     if any(not o.clips for o in chosen):
         raise HTTPException(status_code=422, detail="an output without clips cannot be exported")
     render_url = renderer.render_page_url(request.scope.get("server"))
+    watermark = settings.watermark()
     records = []
     for output in chosen:
         job = export_jobs.begin(output.id)
@@ -568,10 +569,10 @@ def start_exports(project_id: str, req: ExportOutputs, request: Request) -> list
                 "state": "queued", "percent": 0, "error": None, "revision": project.revision,
                 "queued_at": time.time(),
             }
-            _signatures[output.id] = _signature(project, output)
+            _signatures[output.id] = _signature(project, output, watermark)
         records.append(record)
         ws.push(EXPORTS_CHANNEL, {"phase": "export", **record})
-        job.submit(lambda o=output, j=job: _render(project, o, req.format, req.gif_quality, render_url, j))
+        job.submit(lambda o=output, j=job: _render(project, o, req.format, req.gif_quality, render_url, j, watermark))
     return records
 
 
@@ -592,9 +593,10 @@ def list_exports(project_id: str | None = None) -> list[dict]:
                         "percent": 100, "error": None, "bytes": stat.st_size, "finished_at": stat.st_mtime,
                     }
         found = {k: v for k, v in found.items() if v["project_id"] == project_id and k in {o.id for o in outputs}}
+        watermark = settings.watermark()
         for oid, record in found.items():
             if oid in _signatures:
-                stale = _signatures[oid] != _signature(project, project.output(oid))
+                stale = _signatures[oid] != _signature(project, project.output(oid), watermark)
             else:
                 stale = record["finished_at"] < project.updated_at
             found[oid] = {**record, "stale": stale}

@@ -40,6 +40,15 @@ def _generate_sample() -> None:
     subprocess.run(cmd, check=True, capture_output=True)
 
 
+@pytest.fixture(autouse=True)
+def watermark(monkeypatch):
+    """Off, unless a test turns it on with `watermark(True)`."""
+    from app import settings
+    choose = lambda on: monkeypatch.setattr(settings, "watermark", lambda: on)  # noqa: E731
+    choose(False)
+    return choose
+
+
 @pytest.fixture(scope="session")
 def sample_video() -> Path:
     _generate_sample()

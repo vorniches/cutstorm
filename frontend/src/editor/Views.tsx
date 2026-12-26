@@ -313,7 +313,7 @@ export function EditTools({ panels }: { panels: boolean }) {
         <Tool icon="sound" label="Sound" onClick={tab("sound")} active={panel === "sound"} disabled={none} />
         <Tool icon="inserts" label="Inserts" onClick={tab("inserts")} active={panel === "inserts"} disabled={none} />
         <Tool icon="takes" label="Takes" onClick={tab("takes")} active={panel === "takes"} disabled={none} />
-        {live && <Tool icon="settings" label="Settings" onClick={tab("settings")} active={panel === "settings"} disabled={none} />}
+        {live && <Tool icon="settings" label="Page" onClick={tab("settings")} active={panel === "settings"} disabled={none} />}
       </>}
       <Tool icon="pauses" label="Pauses" onClick={tab("pauses")} active={panel === "pauses"} disabled={none} />
       <Tool icon="start" label="Start here" onClick={() => trimToHere("in")} disabled={none} id="trim-in-here" />

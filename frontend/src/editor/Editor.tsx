@@ -13,6 +13,7 @@ import { CaptionsPanel, closePanel, FramePanel, PausesPanel, SoundPanel } from "
 import { InsertsPanel } from "./Inserts";
 import { FitPanel } from "./Fit";
 import { SettingsPanel } from "./Live";
+import { SettingsButton } from "./Settings";
 import { Stage, usePlaced } from "./Stage";
 import { Transport } from "./Transport";
 import { CutStrip, EditStrip, EditTools, MarkButton, OutputList, SourceTabs, Tiles, Uploads, useMarking } from "./Views";
@@ -20,7 +21,7 @@ import { TakesPanel } from "./Takes";
 import { EditWords, PickWords } from "./Words";
 import { Choice, Icon, useWide } from "./ui";
 
-const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", inserts: "Inserts", settings: "Settings", pauses: "Pauses", fit: "Fit to the frame" };
+const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", inserts: "Inserts", settings: "Page", pauses: "Pauses", fit: "Fit to the frame" };
 const VIEWS = [["cut", "Cut"], ["join", "Join"], ["edit", "Edit"]] as const;
 const VIEW_ICONS = { cut: "cut", join: "join", edit: "strip" };
 
@@ -108,6 +109,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
         {wide && <>
           <span className={`saving ${saving}`} data-testid="saving" data-state={saving}>{saving === "offline" ? "Not saved, trying again" : saving === "saving" ? "Saving" : "Saved"}</span>
           <Help />
+          <SettingsButton />
           {onPhones && <button type="button" onClick={onPhones} data-testid="phone-button"><Icon name="phone" size={18} />Phone</button>}
         </>}
         <button type="button" className="primary" onClick={() => go("export")} data-testid="go-export">Export</button>

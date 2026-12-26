@@ -77,7 +77,7 @@ def test_music_comes_goes_and_steps_back(client, data, tmp_path):
 
 
 def test_the_whole_reaches_a_loudness(client, data, tmp_path):
-    a = media(data, "a" * 16, *SILENT_PICTURE, "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.05:c=pink:d=12,volume='1+8*lt(mod(t,3),0.02)':eval=frame", *X264)
+    a = media(data, "a" * 16, *SILENT_PICTURE, "-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.05:c=pink:seed=7:d=12,volume='1+8*lt(mod(t,3),0.02)':eval=frame", *X264)
     outputs = [{"id": OUT1, "clips": [clip(a, 0, 6)], "loudness": -14}, {"id": "2" * 16, "clips": [clip(a, 0, 6)]}]
     done = export(client, project(outputs))
     assert all(d["state"] == "done" for d in done.values()), done

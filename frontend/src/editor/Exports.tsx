@@ -7,8 +7,9 @@ import { keepSettings, useSettings } from "../project/settings";
 import { report, useEditor } from "../project/store";
 import { durationOf, placeOutput } from "../project/timeline";
 import type { Media, Output } from "../project/types";
+import { SettingsButton } from "./Settings";
 import { Thumb } from "./Strip";
-import { Choice, Icon, length, size, Sure } from "./ui";
+import { Choice, Icon, length, size, Sure, useWide } from "./ui";
 
 /** One press: exports the video as last time and saves it. */
 export function ExportOne({ output, label = false }: { output: Output; label?: boolean }) {
@@ -32,6 +33,7 @@ export function ExportOne({ output, label = false }: { output: Output; label?: b
 export function Exports() {
   const project = useEditor((s) => s.project)!;
   const media = useEditor((s) => s.media);
+  const wide = useWide();
   useUploads();
   useRedraws();
   const { records, starting } = useExports();
@@ -93,6 +95,7 @@ export function Exports() {
           {wanted.length > 1 ? `Export ${wanted.length} videos` : "Export"}
         </button>
         {ready.length > 1 && !running && <a className="button wide" href={downloadUrl(project.id, null, format)} download data-testid="save-all">Save all as a ZIP</a>}
+        {!wide && <SettingsButton label />}
         {isPhone() && <p className="hint">You can leave this page or lock the phone: the computer goes on. On an iPhone a saved video is in Files; open it there and choose Save Video to put it into Photos.</p>}
       </div>
     </div>

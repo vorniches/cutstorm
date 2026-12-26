@@ -34,7 +34,7 @@ async function open(page: Page): Promise<void> {
   const clip = (name: string, media_id: string, out_sec: number) => ({ id: name, media_id, in_sec: 0, out_sec });
   const r = await page.request.put(`/api/projects/${id}`, { data: { base_revision: 0, project: {
     id, name: "live", sources: [{ media_id: live }, { media_id: pause }],
-    outputs: [{ id: output, clips: [clip("a", live, 2), clip("b", pause, 1)], canvas: { preset: "16:9", bg_color: "#000000" }, watermark: false }],
+    outputs: [{ id: output, clips: [clip("a", live, 2), clip("b", pause, 1)], canvas: { preset: "16:9", bg_color: "#000000" } }],
   } } });
   expect(r.ok()).toBe(true);
   await page.goto(`/?project=${id}&view=edit`);
@@ -159,7 +159,7 @@ test("a page over the video has settings, and can be seen through", async ({ pag
   const [id, output] = [newId(), newId()];
   const r = await page.request.put(`/api/projects/${id}`, { data: { base_revision: 0, project: {
     id, name: "clear", sources: [{ media_id: under }],
-    outputs: [{ id: output, clips: [{ id: "a", media_id: under, in_sec: 0, out_sec: 2 }], canvas: { preset: "16:9" }, watermark: false,
+    outputs: [{ id: output, clips: [{ id: "a", media_id: under, in_sec: 0, out_sec: 2 }], canvas: { preset: "16:9" },
       inserts: [{ id: "i", media_id: over, start: { clip: "a", at: 0 }, end: { clip: "a", at: 2 }, backdrop: false }] }],
   } } });
   expect(r.ok()).toBe(true);

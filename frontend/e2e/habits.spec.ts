@@ -1,8 +1,9 @@
-import { expect, files, isPhone, panel, closePanel, projectId, saved, start, test } from "./helpers";
+import { expect, files, isPhone, panel, closePanel, projectId, saved, start, test, watermark } from "./helpers";
 
 test.afterEach(async ({ page }) => {
   // Other tests start from the usual settings.
   await page.request.put("/api/settings", { data: { export: { format: "mp4", gif_quality: "medium" }, look: null, pauses: {} } });
+  await watermark(page, true);
 });
 
 test("one press exports one short, in the format chosen last time", async ({ page }) => {
@@ -43,7 +44,6 @@ test("new projects start with the look that was kept", async ({ page }) => {
   await page.getByTestId("view-edit").click();
   await panel(page, "frame");
   await page.getByTestId("canvas-preset-4:5").click();
-  await page.getByTestId("watermark-toggle").uncheck();
   await closePanel(page);
   await panel(page, "captions");
   await page.getByTestId("look-Loud").click();
@@ -59,7 +59,6 @@ test("new projects start with the look that was kept", async ({ page }) => {
   await page.getByTestId("mark-button").click();
   const { outputs } = await saved(page);
   expect(outputs[0].canvas.preset).toBe("4:5");
-  expect(outputs[0].watermark).toBe(false);
   expect(outputs[0].captions.style.font_size).toBe(104);
 });
 
@@ -88,4 +87,35 @@ test("a video is not exported before its words are there", async ({ page }) => {
   await page.getByTestId("go-export").click();
   await expect(page.getByTestId("exports")).toContainText("still being recognised");
   await expect(page.getByTestId("export-button")).toBeDisabled();
+});
+
+test("the watermark is a choice in Settings, before a project and inside one", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("settings-button").click();
+  const mark = page.getByTestId("watermark-toggle");
+  await expect(mark).toBeChecked();
+  await mark.uncheck();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("settings")).toHaveCount(0);
+
+  await start(page, files.small()[0]);
+  await page.getByTestId("view-edit").click();
+  await page.getByTestId("tool-split").waitFor();
+  await expect(page.getByTestId("watermark")).toHaveCount(0);
+  await page.getByTestId("go-export").click();
+  await page.getByTestId("export-button").click();
+  await expect(page.locator('[data-state="done"]')).toHaveCount(1, { timeout: 60_000 });
+
+  // The finished file is without it, so it is out of date once it is back.
+  await page.getByTestId("settings-button").click();
+  await mark.check();
+  await page.getByTestId("close-settings").click();
+  await expect(page.getByTestId("export-row")).toContainText("changed since");
+  await page.getByTestId("view-edit").click();
+  await expect(page.getByTestId("watermark")).toBeVisible();
+
+  // A program has no way to turn it off.
+  const refused = await page.request.put("/api/settings", { data: { watermark: false } });
+  expect(refused.status()).toBe(403);
+  expect(await refused.text()).toContain("by hand");
 });

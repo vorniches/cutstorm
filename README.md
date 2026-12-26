@@ -168,7 +168,7 @@ Another program can hand Cut/Storm a finished cut and get a project back that is
 
 `tracks` has one entry per uploaded track, in order. `subtitles` names the track the subtitles come from (`"source"` for the video's own audio, `null` for none); they are transcribed from it, or taken as they are from an optional `segments` list (`[{start, end, text, words: [{start, end, text}]}]`). The answer carries `video_id` and `url`; `/?project=<video_id>` opens the project in the editor.
 
-`GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold, no watermark.
+`GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold.
 
 ### Projects made of clips
 
@@ -211,7 +211,7 @@ The answer comes at once and has the `id` of the media. The page is drawn in the
 
 An export draws the pages that are only there as drafts first, and says so in its `stage`. The full-size file is kept, so the next export does not draw them again.
 
-In Edit, a clip made from a page has a Settings panel with the `settings` of the page:
+In Edit, a clip made from a page has a Page panel with the `settings` of the page:
 
 | `type`   | Fields                | In the panel          |
 | -------- | --------------------- | --------------------- |
@@ -310,6 +310,12 @@ An insert can also come and go in motion. In the panel, choose how it arrives an
 - `kind` is `"fade"`, `"fly"` (from or to a `side`: `"left"`, `"right"`, `"top"`, `"bottom"`) or `"zoom"`. `null` is a hard cut.
 - `start` is when the insert has arrived, and `end` is when it begins to leave. The motions lie outside of the two, so a sound on `start` falls on the landing.
 - `push` 0.05 makes it grow by 5 % from its first frame to its last.
+
+### Settings
+
+The button at the top, on the start page and inside a project, opens the choices that all projects share: the watermark, the format of exports, how pauses are removed, and the look of new projects. On a phone it is on the start page and under Export.
+
+The watermark is on until the user turns it off there, by hand. It is not a part of a project: the API refuses to change it, and a `watermark` in a project or in an export request is ignored. `GET /api/settings` shows whether it is on.
 
 ### Playing
 

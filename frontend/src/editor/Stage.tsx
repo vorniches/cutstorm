@@ -5,6 +5,7 @@ import type { CustomCrop, Position, Size } from "../captions/types";
 import { player, usePlayer } from "../project/player";
 import { useSpoken } from "../project/spoken";
 import { useUploads } from "../project/media";
+import { useSettings } from "../project/settings";
 import { currentOutput, editOutput, set, useEditor } from "../project/store";
 import { changeFrame } from "../project/ops";
 import { frameOf, outputCaptions, placeOutput, pictureOf, targetSize, type Placed, type ShownSegment } from "../project/timeline";
@@ -35,6 +36,7 @@ export function usePlaced(): Placed[] {
 }
 
 export function Stage() {
+  const watermark = useSettings((s) => s.watermark);
   const project = useEditor((s) => s.project)!;
   const media = useEditor((s) => s.media);
   const transcripts = useEditor((s) => s.transcripts);
@@ -97,7 +99,7 @@ export function Stage() {
         {!cropping && !cutting && output && (
           <div className="target" style={{ width: tw, height: th, transform: `scale(${scale})` }}>
             {output.captions.enabled && <Caption output={output} shown={shown} scale={scale} target={[tw, th]} />}
-            {output.watermark && <Watermark />}
+            {watermark && <Watermark />}
           </div>
         )}
         {(absent || (!placed.length && pending)) && (

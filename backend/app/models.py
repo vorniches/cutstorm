@@ -212,7 +212,7 @@ class ProjectState(BaseModel):
     # forms are accepted on read; new writes always use the dict form.
     extra_segments: dict[str, list[Segment]] | list[Segment] | None = None
     subtitle_track: SubtitleTrack | None = None
-    # Burn the watermark on export. None = editor default (on).
+    # Of older projects, and not used: the mark is a choice in Settings now.
     watermark: bool | None = None
     # Name of the preset the project was created from (informational).
     preset: str | None = None
@@ -246,7 +246,6 @@ class ExportRequest(BaseModel):
     audio: AudioMix = Field(default_factory=AudioMix)
     format: ExportFormat = "mp4"
     gif_quality: GifQuality = "medium"
-    watermark: bool = True
     # Which transcript drives burned-in subtitles. "source" = whisper on the
     # original video; "extra" = whisper on the uploaded extra audio track.
     # The caller pre-resolves `segments` to the chosen track's timings; this
