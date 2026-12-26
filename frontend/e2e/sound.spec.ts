@@ -1,7 +1,7 @@
 /** What the editor plays is what the export sounds like. */
 import type { Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { closePanel, expect, exportAll, files, panel, saved, start, test, time } from "./helpers";
+import { closePanel, drag, expect, exportAll, files, isPhone, panel, saved, start, test, time } from "./helpers";
 
 const RATE = 48000;
 
@@ -67,6 +67,8 @@ test("the editor sounds like the export", async ({ page }) => {
   await page.getByTestId("view-edit").click();
   await expect(page.getByTestId("clip")).toHaveCount(4);
   await expect.poll(() => page.evaluate(() => (window as any).cutstormPlayer.player.mixer.lanes.find((l: any) => l.corners)?.corners.length ?? 0)).toBeGreaterThan(3);
+  // The music steps back only once it is known for both files when somebody speaks.
+  await expect.poll(() => page.evaluate(() => Object.keys((window as any).cutstormPlayer.player.plan.spoken).length)).toBe(2);
   const here = await played(page);
   const [file] = await exportAll(page);
   const there = heardIn(file);
@@ -105,6 +107,74 @@ test("music is placed on the clips, and stays there", async ({ page }) => {
   await panel(page, "sound");
   await page.getByTestId("track-all").click();
   await expect(page.getByTestId("track-heard")).toContainText("Heard from 0:00 to 0:02");
+});
+
+test("a piece of music is moved, cut, laid twice, muted and heard alone", async ({ page }) => {
+  await start(page, files.small().slice(0, 2));
+  await page.getByTestId("view-edit").click();
+  await panel(page, "sound");
+  await page.getByTestId("add-track").setInputFiles(files.song());
+  await expect(page.getByTestId("piece")).toHaveCount(1);
+  const output = async () => (await saved(page)).outputs[0];
+  const piece = page.getByTestId("piece");
+  if (isPhone(page)) {
+    // A finger holds it first.
+    await closePanel(page);
+    await page.evaluate(() => (window as any).cutstormPlayer.player.seek(0));
+    const r = (await piece.first().boundingBox())!;
+    await page.mouse.move(r.x + 30, r.y + 10);
+    await page.mouse.down();
+    await page.waitForTimeout(450);
+    await page.mouse.move(r.x + 100, r.y + 10, { steps: 6 });
+    await page.mouse.up();
+    expect((await output()).tracks[0].start).toMatchObject({ clip: expect.any(String) });
+    await expect(piece).toHaveClass(/selected/);
+    await page.getByTestId("tool-delete").click();
+    expect((await output()).tracks).toEqual([]);
+    return;
+  }
+  // The whole of it is 5 s wide. Its end is pulled to 3 s, near the cut at 2 s it stays on that.
+  const second = (await piece.boundingBox())!.width / 5;
+  await piece.click({ position: { x: second, y: 10 } });
+  await expect(piece).toHaveClass(/selected/);
+  await drag(page, page.getByTestId("piece-out"), -3 * second + 3, 0);
+  let o = await output();
+  expect(o.tracks[0].end).toMatchObject({ clip: o.clips[0].id, at: 2 });
+  // As a whole, 2 s to the right: it begins on the cut and stays 2 s long.
+  await drag(page, piece, 2 * second + 3, 0);
+  o = await output();
+  expect(o.tracks[0].start).toMatchObject({ clip: o.clips[1].id, at: 0 });
+  expect(o.tracks[0].end.at).toBeCloseTo(2, 1);
+  // Its start cut off: what is left stays in place.
+  await drag(page, page.getByTestId("piece-in"), second, 0);
+  o = await output();
+  expect(o.tracks[0].in_sec).toBeCloseTo(1, 0);
+  expect(o.tracks[0].start.at).toBeCloseTo(o.tracks[0].in_sec, 1);
+  // The same music again, at the beginning.
+  await page.evaluate(() => (window as any).cutstormPlayer.player.seek(0));
+  await page.getByTestId("track-again").click();
+  await expect(piece).toHaveCount(2);
+  o = await output();
+  expect(o.tracks[1].id).toBe(o.tracks[0].id);
+  expect(o.tracks[1].key).toBeTruthy();
+  const loud = () => page.evaluate(() => (window as any).cutstormPlayer.player.mixer.lanes.map((l: any) => [l.key.split(" ")[0], !!l.volume]));
+  await page.getByTestId("track-mute").nth(1).click();
+  expect(await loud()).toEqual([["clip", true], ["clip", true], ["track", true], ["track", false]]);
+  await page.getByTestId("track-only").first().click();
+  expect(await loud()).toEqual([["clip", false], ["clip", false], ["track", true], ["track", false]]);
+  await page.getByTestId("track-only").first().click();
+  await page.getByTestId("video-mute").click();
+  o = await output();
+  expect(o).toMatchObject({ source_muted: true, source_volume: 1 });
+  expect(o.tracks.map((t: any) => t.muted)).toEqual([false, true]);
+  // One of the two goes, the other stays.
+  await page.getByTestId("track-remove").nth(1).click();
+  expect((await output()).tracks).toHaveLength(1);
+  await piece.click();
+  await page.keyboard.press("Delete");
+  expect((await output()).tracks).toHaveLength(0);
+  await page.getByTestId("undo").click();
+  await expect(piece).toHaveCount(1);
 });
 
 test("a cleaned voice takes the place of the sound, and back", async ({ page }) => {

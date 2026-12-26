@@ -1,7 +1,7 @@
 /** The page and the server must agree where every frame and word goes. */
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { camera, captions, ducking, fitted, framed, laid, place, placeEffects, placeInserts, placeTracks, pose, region, voices } from "../src/project/timeline";
+import { camera, captions, ducking, fitted, framed, laid, place, placeEffects, placeInserts, placeTracks, trackCaptions, pose, region, voices } from "../src/project/timeline";
 import { chunks } from "../src/project/mixer";
 import { divideInto, divideLine } from "../src/project/line";
 
@@ -52,6 +52,11 @@ for (const c of cases.sound) {
     for (const [found, wanted] of [[voice, c.voice], [corners, c.corners]]) {
       expect(found).toHaveLength(wanted.length);
       found.flat().forEach((v: number, i: number) => expect(v).toBeCloseTo(wanted.flat()[i], 5));
+    }
+    for (const [track, wanted] of Object.entries<any>(c.captions)) {
+      const got = trackCaptions(heard, track, c.words);
+      expect(got.map((s) => s.text)).toEqual(wanted.map((w: any) => w[2]));
+      got.forEach((s, i) => [s.start, s.end].forEach((v, k) => expect(v).toBeCloseTo(wanted[i][k], 5)));
     }
   });
 }

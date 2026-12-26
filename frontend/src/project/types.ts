@@ -6,6 +6,10 @@ export type Track = {
   id: string; name: string | null; duration: number | null; volume: number;
   /** Only for linked tracks: a time of the video plus this is the same moment of the track. */
   offset: number;
+  /** Tells it from others made of the same file. Without one, the file does: `keyOf` of ops.ts. */
+  key?: string | null;
+  /** Not heard, neither here nor in the export. It keeps its volume. */
+  muted?: boolean;
   /** Of a cleaned voice: the track it was made from, or "source" for the sound of the video. */
   raw?: string | null;
   /** The rest is only for sound under a whole output. Music steps back under a voice; clips always are one. */
@@ -141,6 +145,7 @@ export type Output = {
   captions: Captions;
   tracks: Track[];
   source_volume: number;
+  source_muted?: boolean;
   loop: boolean;
   watermark: boolean;
   even_volume: boolean;

@@ -404,6 +404,30 @@ export const evenOut = (o: Output, loudness: Record<string, number | null>): Out
 export const changeTrack = (tracks: Track[], id: string, patch: Partial<Track>): Track[] =>
   tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
 
+/** What tells a sound under the output from the others. The same file can be there more than once. */
+export const keyOf = (t: Track): string => t.key ?? t.id;
+
+export const changePiece = (tracks: Track[], key: string, patch: Partial<Track>): Track[] =>
+  tracks.map((t) => (keyOf(t) === key ? { ...t, ...patch } : t));
+
+export const addPiece = (o: Output, t: Track): Output =>
+  ({ ...o, tracks: [...o.tracks, o.tracks.some((x) => keyOf(x) === keyOf(t)) ? { ...t, key: newId() } : t] });
+
+/** Take a sound from under one output. Its words go when nothing else is made of the file. */
+export function removePiece(p: Project, outputId: string, key: string): Project {
+  const gone = p.outputs.find((o) => o.id === outputId)?.tracks.find((t) => keyOf(t) === key);
+  if (!gone) return p;
+  const outputs = p.outputs.map((o) => {
+    if (o.id !== outputId) return o;
+    const tracks = o.tracks.filter((t) => t !== gone);
+    const silent = o.captions.track === gone.id && !tracks.some((t) => t.id === gone.id);
+    return { ...o, tracks, loop: o.loop && tracks.length > 0, captions: silent ? { ...o.captions, track: "clips" } : o.captions };
+  });
+  const used = outputs.some((o) => o.tracks.some((t) => t.id === gone.id)) || p.sources.some((s) => s.linked_tracks.some((t) => t.id === gone.id));
+  const { [gone.id]: _words, ...rest } = p.track_segments;
+  return { ...p, outputs, track_segments: used ? p.track_segments : rest };
+}
+
 const movedBy = (list: Segment[], by: number): Segment[] =>
   list.map((s) => ({ ...s, start: s.start + by, end: s.end + by, words: s.words?.map((w) => ({ ...w, start: w.start + by, end: w.end + by })) }));
 

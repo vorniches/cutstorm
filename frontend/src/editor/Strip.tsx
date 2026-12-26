@@ -4,12 +4,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { call } from "../project/api";
 import { player, usePlayer } from "../project/player";
 import { useUploads } from "../project/media";
-import { outputFps, placeTracks, type Placed } from "../project/timeline";
+import type { Heard, Placed } from "../project/timeline";
 import type { Media, Output, Source, Track } from "../project/types";
 import type { Layer } from "./actions";
 import { holdAndMove } from "./hold";
 import { InsertRow } from "./Inserts";
 import { MoveRow } from "./Moves";
+import { rowsOf, TrackRows } from "./Tracks";
 import { clock, Icon } from "./ui";
 
 const HEIGHT = 56;
@@ -264,6 +265,8 @@ export function Strip(props: Props) {
     return () => cancelAnimationFrame(frame);
   }, [lifted, width, placed.length]);
 
+  const rows = props.layer && props.output && !props.showSound ? rowsOf(props.output.tracks, props.layer.heard).length : 0;
+
   // While the start of a clip is dragged, its end and all after it stay in place.
   const dragged = drag?.edge === "in" && !marks ? placed.findIndex((p) => p.clip.id === drag.id) : -1;
   const shift = dragged >= 0 ? (placed[dragged].clip.in_sec - drag!.from) * pps : 0;
@@ -321,12 +324,15 @@ export function Strip(props: Props) {
           {props.layer && <InsertRow layer={props.layer} pps={pps} pad={pad} view={view} centred={centred}
             shift={(t) => (dragged >= 0 && t >= placed[dragged].start ? shift : 0)} />}
           {props.showSound && props.output && (
-            <Sounds output={props.output} placed={placed} media={media} source={props.source!} pps={pps} pad={pad} />
+            <Sounds output={props.output} under={props.layer!.heard} placed={placed} media={media} source={props.source!} pps={pps} pad={pad} centred={centred} />
+          )}
+          {centred && !props.showSound && props.layer && props.output && (
+            <TrackRows tracks={props.output.tracks} heard={props.layer.heard} placed={placed} pps={pps} pad={pad} centred />
           )}
           {!centred && <Playhead pps={pps} pad={pad} />}
         </div>
       </div>
-      {centred && !lift && <div className="playhead fixed" style={{ height: 72 + (props.layer?.moves.length ? 26 : 0) + (props.layer?.inserts.length ? 30 : 0) + (props.layer?.effects.length ? 26 : 0) }} />}
+      {centred && !lift && <div className="playhead fixed" style={{ height: 72 + (props.layer?.moves.length ? 26 : 0) + (props.layer?.inserts.length ? 30 : 0) + (props.layer?.effects.length ? 26 : 0) + 27 * rows }} />}
       {lift && <Sorting lift={lift} placed={placed} media={media} />}
       {centred && duration * pps > 2.5 * width && <Overview placed={placed} marks={marks} duration={duration} part={width / (duration * pps)} />}
       <div className="zoom">
@@ -432,7 +438,7 @@ export function Thumb({ m, t, style }: { m: { id: string }; t: number; style?: R
 
 const peaks = new Map<string, Promise<number[]>>();
 
-function Wave({ path, from, to }: { path: string; from: number; to: number }) {
+export function Wave({ path, from, to }: { path: string; from: number; to: number }) {
   const [values, setValues] = useState<number[]>([]);
   useEffect(() => {
     if (!peaks.has(path)) peaks.set(path, call<{ peaks: number[] }>(`/api/peaks/${path}?bins=4000`).then((r) => r.peaks).catch(() => []));
@@ -454,20 +460,19 @@ function Wave({ path, from, to }: { path: string; from: number; to: number }) {
   );
 }
 
-function Sounds({ output, placed, media, source, pps, pad }: {
-  output: Output; placed: Placed[]; media: Record<string, Media | null>; source: (id: string) => Source | undefined; pps: number; pad: number;
+function Sounds({ output, under, placed, media, source, pps, pad, centred }: {
+  output: Output; under: Heard[]; placed: Placed[]; media: Record<string, Media | null>; source: (id: string) => Source | undefined; pps: number; pad: number; centred: boolean;
 }) {
   const uploads = useUploads();
-  const under = placeTracks(placed, outputFps(output.clips, media as Record<string, Media>), output.tracks);
   const own = new Map<string, Track>();
   for (const p of placed) for (const t of source(p.clip.media_id)?.linked_tracks ?? []) own.set(t.id, t);
   const heard = (p: Placed) => !!media[p.clip.media_id]?.has_audio && (source(p.clip.media_id)?.volume ?? 1) > 0;
-  const row = (key: string, name: string, bars: ReactNode) => (
-    <div className="sound-row" key={key} data-testid="sound-row"><span className="sound-name">{name}</span>{bars}</div>
+  const row = (key: string, name: string, muted: boolean, bars: ReactNode) => (
+    <div className={`sound-row${muted ? " muted" : ""}`} key={key} data-testid="sound-row"><span className="sound-name">{name}</span>{bars}</div>
   );
   return (
     <div className="sounds">
-      {output.source_volume > 0 && placed.some(heard) && row("source", "Video sound", placed.map((p, i) => {
+      {output.source_volume > 0 && placed.some(heard) && row("source", "Video sound", !!output.source_muted, placed.map((p, i) => {
         const m = media[p.clip.media_id];
         return m && heard(p) && !(m.id in uploads) && (
           <div key={i} className="bar" style={{ left: pad + p.start * pps, width: (p.end - p.start) * pps }}>
@@ -475,7 +480,7 @@ function Sounds({ output, placed, media, source, pps, pad }: {
           </div>
         );
       }))}
-      {[...own.values()].map((t) => row(t.id, t.name ?? "Track", placed.map((p, i) => {
+      {[...own.values()].map((t) => row(t.id, t.name ?? "Track", !!t.muted, placed.map((p, i) => {
         const length = t.duration || 1;
         const start = p.clip.in_sec + t.offset;
         const [a, b] = [Math.max(0, start), Math.min(p.clip.out_sec + t.offset, length)];
@@ -485,23 +490,7 @@ function Sounds({ output, placed, media, source, pps, pad }: {
           </div>
         );
       })))}
-      {output.tracks.map((t) => row(t.id, t.name ?? "Track", (
-        under.filter((h) => h.track === t).flatMap(({ start, end }) => {
-          const long = t.duration || end - start;
-          const parts: ReactNode[] = [];
-          let from = t.in_sec ?? 0;
-          for (let at = start; at < end - 1e-3 && parts.length < 200; from = 0) {
-            const count = Math.min(end - at, Math.max(0.05, long - (from % long)));
-            parts.push(
-              <div key={parts.length} className="bar" data-testid="track-bar" style={{ left: pad + at * pps, width: count * pps }}>
-                <Wave path={`extra/${t.id}`} from={(from % long) / long} to={((from % long) + count) / long} />
-              </div>,
-            );
-            at += count;
-          }
-          return parts;
-        })
-      )))}
+      <TrackRows tracks={output.tracks} heard={under} placed={placed} pps={pps} pad={pad} centred={centred} />
     </div>
   );
 }

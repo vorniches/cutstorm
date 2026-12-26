@@ -4,12 +4,12 @@ import type { AspectPreset, CanvasConfig, Style } from "../captions/types";
 import { CATEGORY_LABEL, fontsByCategory, useFontStore } from "../fonts";
 import { cleanVoice, findOffset, getLoudness, transcribeTrack, uploadTrack } from "../project/api";
 import { speechSettings, useUploads } from "../project/media";
-import { applyLook, cleaned, cleanedSource, changeClip, changeFrame, changeTrack, defaultStyle, evenOut, inVideoTime, isPin, linkMicrophone, recorded, removeTrack, shiftTrack } from "../project/ops";
+import { addPiece, applyLook, cleaned, cleanedSource, changeClip, changeFrame, changePiece, changeTrack, defaultStyle, evenOut, inVideoTime, isPin, keyOf, linkMicrophone, recorded, removePiece, removeTrack, shiftTrack } from "../project/ops";
 import { currentOutput, edit, editOutput, gesture, notify, report, set, useEditor } from "../project/store";
 import { frameOf, outputFps, pinAt, placeTracks, targetSize } from "../project/timeline";
 import { keepSettings, useSettings } from "../project/settings";
-import type { Clip, Frame, Look, Media, Move, Output, Track } from "../project/types";
-import { chosenClip, chosenFrame, pausesOf, removePauses, seekArrival } from "./actions";
+import { newId, type Clip, type Frame, type Look, type Media, type Move, type Output, type Track } from "../project/types";
+import { chooseSound, chosenClip, chosenFrame, pausesOf, removePauses, seekArrival } from "./actions";
 import { Moves } from "./Moves";
 import { usePlaced } from "./Stage";
 import { usePlayer } from "../project/player";
@@ -244,23 +244,32 @@ export function SoundPanel() {
   useEditor((s) => s.clipId);
   usePlayer((s) => Math.floor(s.time * 4));
   const uploads = useUploads();
+  const placed = usePlaced();
   const [busy, setBusy] = useState<string | null>(null);
   const clip = chosenClip();
   const pct = (v: number) => `${Math.round(v * 100)} %`;
   const source = clip && project.sources.find((s) => s.media_id === clip.media_id);
   const linked = project.sources.filter((s) => output.clips.some((c) => c.media_id === s.media_id)).flatMap((s) => s.linked_tracks);
 
-  const setTrack = (id: string, patch: Partial<Track>) => edit((p) => ({
-    ...p,
-    sources: p.sources.map((s) => ({ ...s, linked_tracks: changeTrack(s.linked_tracks, id, patch) })),
-    outputs: p.outputs.map((o) => (o.id === output.id ? { ...o, tracks: changeTrack(o.tracks, id, patch) } : o)),
-  }));
+  const itemId = useEditor((s) => s.itemId);
+  useEffect(() => document.querySelector(".track.chosen")?.scrollIntoView({ block: "nearest" }), [itemId]);
+
+  const setTrack = (t: Track, patch: Partial<Track>) => {
+    if (!linked.includes(t)) return editOutput((o) => ({ ...o, tracks: changePiece(o.tracks, keyOf(t), patch) }), output.id);
+    edit((p) => ({ ...p, sources: p.sources.map((s) => ({ ...s, linked_tracks: changeTrack(s.linked_tracks, t.id, patch) })) }));
+  };
+  const again = (t: Track) => {
+    const start = pinAt(placed, usePlayer.getState().time);
+    const key = newId();
+    editOutput((o) => ({ ...o, tracks: [...o.tracks, { ...t, key, start, end: null, in_sec: 0 }] }), output.id);
+    chooseSound(key);
+  };
   const add = async (files: File[]) => {
     setBusy("Adding the sound");
     try {
       for (const file of files) {
         const track = await uploadTrack(file);
-        editOutput((o) => (o.tracks.some((t) => t.id === track.id) ? o : { ...o, tracks: [...o.tracks, track] }), output.id);
+        editOutput((o) => addPiece(o, track), output.id);
       }
     } catch (err) {
       report(err);
@@ -314,15 +323,19 @@ export function SoundPanel() {
   return (
     <OneStep className="stack">
       {output.clips.length > 1 && <Toggle label="Even out volume" hint="Makes all clips equally loud" id="even-volume" value={output.even_volume} onChange={(v) => void even(v)} disabled={!!busy} />}
-      <Slider label={output.clips.length > 1 ? "All clips" : "Sound of the video"} id="source-volume" value={output.source_volume} min={0} max={2} step={0.05} show={pct(output.source_volume)}
-        onChange={(source_volume) => editOutput((o) => ({ ...o, source_volume }))} />
+      <Loud id="video" name="the video" muted={!!output.source_muted} mute={(source_muted) => editOutput((o) => ({ ...o, source_muted }))}>
+        <Slider label={output.clips.length > 1 ? "All clips" : "Sound of the video"} id="source-volume" value={output.source_volume} min={0} max={2} step={0.05} show={pct(output.source_volume)}
+          onChange={(source_volume) => editOutput((o) => ({ ...o, source_volume }))} />
+      </Loud>
       {clip && output.clips.length > 1 && (
         <Slider label={`This clip, ${media[clip.media_id]?.name ?? ""}`} id="clip-volume" value={clip.volume} min={0} max={4} step={0.05} show={pct(clip.volume)}
           onChange={(volume) => editOutput((o) => changeClip(o, clip.id, { volume }))} />
       )}
       {[...linked, ...output.tracks].map((t) => (
-        <div className="track" key={t.id} data-testid="track">
-          <Slider label={t.name ?? "Track"} id={`track-volume-${t.id}`} value={t.volume} min={0} max={2} step={0.05} show={pct(t.volume)} onChange={(volume) => setTrack(t.id, { volume })} />
+        <div className={`track${keyOf(t) === itemId ? " chosen" : ""}`} key={keyOf(t)} data-testid="track">
+          <Loud id={keyOf(t)} name={t.name ?? "this sound"} muted={!!t.muted} mute={(muted) => setTrack(t, { muted })}>
+            <Slider label={t.name ?? "Track"} id={`track-volume-${keyOf(t)}`} value={t.volume} min={0} max={2} step={0.05} show={pct(t.volume)} onChange={(volume) => setTrack(t, { volume })} />
+          </Loud>
           {linked.includes(t) && (
             <label className="start-at">Starts in the video at, s
               <input type="number" step={0.01} key={t.offset} defaultValue={(-t.offset).toFixed(3).replace(/0$/, "")} data-testid="track-start"
@@ -332,14 +345,15 @@ export function SoundPanel() {
                 }} />
             </label>
           )}
-          {!linked.includes(t) && <TrackPlace t={t} change={(patch) => setTrack(t.id, patch)} />}
+          {!linked.includes(t) && <TrackPlace t={t} change={(patch) => setTrack(t, patch)} />}
           {(linked.includes(t) || t.role === "voice" || t.raw) && (
             <Toggle label="Clean the voice" hint="Less noise and rumble, even in level" id="track-clean" value={!!t.raw} disabled={!!busy}
               onChange={(on) => (on ? void clean(t.id, t.name, false) : edit((p) => recorded(p, t)))} />
           )}
           <div className="row">
             <button type="button" onClick={() => void words(t)} disabled={!!busy} data-testid="track-words">{project.track_segments[t.id]?.length ? "Recognise again" : "Captions from it"}</button>
-            <button type="button" onClick={() => edit((p) => removeTrack(p, t.id))} data-testid="track-remove"><Icon name="trash" size={16} />Remove</button>
+            {!linked.includes(t) && <button type="button" onClick={() => again(t)} disabled={!placed.length} data-testid="track-again"><Icon name="copy" size={16} />Again here</button>}
+            <button type="button" onClick={() => edit((p) => (linked.includes(t) ? removeTrack(p, t.id) : removePiece(p, output.id, keyOf(t))))} data-testid="track-remove"><Icon name="trash" size={16} />Remove</button>
           </div>
         </div>
       ))}
@@ -367,6 +381,20 @@ export function SoundPanel() {
 }
 
 const DUCK = 12;
+
+/** Beside a volume: mute it, in the export too, or listen to nothing else for a while. */
+function Loud({ id, name, muted, mute, children }: { id: string; name: string; muted: boolean; mute: (on: boolean) => void; children: React.ReactNode }) {
+  const only = usePlayer((s) => s.solo === id);
+  const off = muted ? `Turn on ${name}` : `Mute ${name}, in the export too`;
+  const alone = only ? "Hear everything" : `Hear only ${name}. The export stays as it is`;
+  return (
+    <div className="loud">
+      {children}
+      <button type="button" className={`icon${muted ? " on" : ""}`} aria-pressed={muted} aria-label={off} title={off} onClick={() => mute(!muted)} data-testid={id === "video" ? "video-mute" : "track-mute"}><Icon name={muted ? "muted" : "sound"} size={16} /></button>
+      <button type="button" className={`icon${only ? " on" : ""}`} aria-pressed={only} aria-label={alone} title={alone} onClick={() => usePlayer.setState({ solo: only ? null : id })} data-testid={id === "video" ? "video-only" : "track-only"}><Icon name="only" size={16} /></button>
+    </div>
+  );
+}
 
 /** When a sound under the clips is heard, and how it goes with the voice. */
 function TrackPlace({ t, change }: { t: Track; change: (patch: Partial<Track>) => void }) {

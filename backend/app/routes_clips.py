@@ -451,6 +451,7 @@ def _signature(project: Project, output: Output) -> str:
                                       "inserts": {"__all__": {"check": True, "name": True, "start": {"was"}, "end": {"was"}}},
                                       "effects": {"__all__": {"check": True, "name": True, "at": {"was"}}}})
     for t in data["tracks"]:
+        t.pop("key")
         for end in ("start", "end"):
             if isinstance(t[end], dict):
                 t[end].pop("was", None)
@@ -497,6 +498,7 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
 
 def _render(project: Project, output: Output, fmt: str, quality: str, render_url: str, job: export_jobs.ExportJob) -> None:
     oid = output.id
+    project, output = project.as_heard(output)
     _report(oid, job, state="running")
     last = -1
     drafts = [m for m in dict.fromkeys(x.media_id for x in [*output.clips, *output.inserts]) if live.unfinished(m)]

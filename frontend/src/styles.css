@@ -280,8 +280,13 @@ div.hint span { flex: 1; }
 .effect-mark { position: absolute; top: 0; min-height: 0; width: 22px; height: 22px; padding: 0; border-left: 2px solid var(--wave); border-radius: 0 var(--radius) var(--radius) 0; background: var(--sound); cursor: grab; }
 .narrow .effect-mark { min-height: 0; }
 .effect-mark.selected { z-index: 2; box-shadow: 0 0 0 2px var(--signal); }
-.sounds { margin-top: 4px; display: grid; gap: 3px; max-height: 108px; overflow-y: auto; }
+.sounds { margin-top: 4px; display: grid; gap: 3px; max-height: 108px; overflow: hidden auto; }
 .sound-row { position: relative; height: 24px; }
+.centred .sound-row { margin-top: 3px; }
+.sound-row.muted .bar, .piece.muted .bar { opacity: 0.35; }
+.piece { position: absolute; top: 0; bottom: 0; cursor: grab; }
+.piece.selected { z-index: 2; box-shadow: 0 0 0 2px var(--signal); border-radius: var(--radius); }
+.piece .handle { width: 28px; }
 .sound-row .bar { position: absolute; top: 0; bottom: 0; background: var(--sound); border-radius: var(--radius); overflow: hidden; }
 .sound-name { position: sticky; left: 18px; z-index: 1; font-size: 10px; line-height: 24px; text-shadow: 0 1px 2px #000; pointer-events: none; }
 .wave { width: 100%; height: 100%; display: block; }
@@ -335,8 +340,13 @@ div.hint span { flex: 1; }
 .look-sample { height: 52px; width: 100%; background: #4a4a50; position: relative; overflow: hidden; }
 .look-sample > div { position: absolute; left: 50%; top: 50%; width: 460px; transform: translate(-50%, -50%) scale(0.23); display: grid; justify-items: center; }
 .look-sample > div > div { width: auto !important; }
-.track { border-top: 1px solid var(--border); padding-top: 10px; }
-.start-at { flex-direction: row; align-items: center; justify-content: space-between; color: var(--fg-2); margin-bottom: 8px; }
+.track { border-top: 1px solid var(--border); padding-top: 10px; display: grid; gap: 8px; }
+.track .hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.track.chosen { border-top-color: var(--signal); }
+.loud { display: flex; align-items: center; gap: 2px; }
+.loud > .slider { flex: 1; }
+.loud .on { color: var(--signal); }
+.start-at { flex-direction: row; align-items: center; justify-content: space-between; color: var(--fg-2); }
 .start-at input { width: 92px; }
 .take { width: 100%; justify-content: flex-start; gap: 8px; min-height: 34px; padding: 0 8px; background: transparent; font-weight: 400; color: var(--fg-2); }
 .take .cut-off { flex: 1; text-align: left; }

@@ -1,7 +1,7 @@
 /** What the buttons of the editor do. */
 import { gesture, currentOutput, edit, editOutput, editTranscript, notify, report, set, useEditor, type View } from "../project/store";
 import {
-  addMove, addOutput, addSource, changeClip, changeInsert, chooseTake, duplicateClip, keepParts, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, shapeOf, snapToWords,
+  addMove, addOutput, addSource, changeClip, changeInsert, chooseTake, duplicateClip, keepParts, keyOf, MIN_CLIP, moveClip, nameFor, newClip, newOutput, newProject, removeClip, removePiece, shapeOf, snapToWords,
   placePins, removeItem, split, trim, type Moment,
 } from "../project/ops";
 import { addFiles, evenOutNew, placeLater, sendUploads, take, uploadVideo, watchMedia, type Taken } from "../project/media";
@@ -23,7 +23,7 @@ export const known = (): Record<string, Media> =>
 
 export function go(view: View, change: Parameters<typeof set>[0] = {}): void {
   player.pause();
-  usePlayer.setState({ time: 0 });
+  usePlayer.setState({ time: 0, solo: null });
   set({ view, panel: null, clipId: null, itemId: null, ...change });
   if (view !== "home" && view !== "cut" && !currentOutput(state())) wholeVideo();
   const address = addressOf(state());
@@ -149,6 +149,11 @@ export function deleteClip(): void {
   const o = currentOutput(state());
   if (itemId && o && [...o.inserts, ...o.effects, ...o.clips.flatMap((c) => c.moves)].some((x) => x.id === itemId)) {
     editOutput((o) => removeItem(o, itemId));
+    set({ itemId: null });
+    return;
+  }
+  if (itemId && o?.tracks.some((t) => keyOf(t) === itemId)) {
+    edit((p) => removePiece(p, o.id, itemId));
     set({ itemId: null });
     return;
   }
@@ -309,7 +314,7 @@ export function pinNear(placed: Placed[], t: number, within: number, ends = fals
   return at >= clip.in_sec && at <= clip.out_sec ? { ...pin, at } : pin;
 }
 
-const timeOf = (placed: Placed[], pin: Pin): number => {
+export const timeOf = (placed: Placed[], pin: Pin): number => {
   const p = placed.find((x) => x.clip.id === pin.clip)!;
   return p.start + pin.at - p.clip.in_sec;
 };
@@ -382,8 +387,12 @@ export async function addEffects(files: File[], pin?: Pin): Promise<void> {
 }
 
 /** Choose an insert or an effect. An open panel shows it. */
-export function chooseItem(itemId: string | null, seek?: number): void {
-  set({ itemId, clipId: null, ...(itemId && state().panel ? { panel: "inserts" } : null) });
+export const chooseItem = (itemId: string | null, seek?: number): void => choose(itemId, "inserts", seek);
+/** Choose a sound under the clips. */
+export const chooseSound = (key: string | null, seek?: number): void => choose(key, "sound", seek);
+
+function choose(itemId: string | null, panel: "inserts" | "sound", seek?: number): void {
+  set({ itemId, clipId: null, ...(itemId && state().panel ? { panel } : null) });
   if (seek === undefined) return;
   player.pause();
   requestAnimationFrame(() => player.seek(seek));

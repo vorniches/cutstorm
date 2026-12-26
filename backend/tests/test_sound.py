@@ -120,12 +120,31 @@ def test_the_recording_behind_a_cleaned_voice_is_kept(client, data, tmp_path):
     assert {made, raw["id"]} <= projects.references()[1]
 
 
+def test_one_file_is_heard_twice_and_what_is_muted_is_not(client, data, tmp_path):
+    a = media(data, "a" * 16, *colour("red", seconds=6, tone=300))
+    one, other = track(client, tmp_path, *tone(1000, 1)), track(client, tmp_path, *tone(2000, 6), name="n.wav")
+    out = {"id": OUT1, "clips": [clip(a, 0, 6)], "source_muted": True, "tracks": [
+        {**one, "start": 1}, {**one, "start": 4, "volume": 0.5}, {**other, "muted": True}]}
+    assert export(client, project([out]))[OUT1]["state"] == "done"
+    got = client.get(f"/api/projects/{PROJECT}").json()
+    keys = [t["key"] for t in got.get("project", got)["outputs"][0]["tracks"]]
+    # Projects from before have none, and get the same ones each time.
+    assert keys[0] is None and keys[1] and keys[2] is None
+    assert projects.Output.model_validate(out).tracks[1].key == keys[1]
+    s = heard(storage.output_path(OUT1), tmp_path)
+    full = 20 * np.log10(0.1 * 0.7071)
+    for at, want in ((0.5, None), (1.5, full), (3, None), (4.5, full - 6), (5.5, None)):
+        assert level(s, 1000, at) == pytest.approx(want, abs=0.7) if want else level(s, 1000, at) < -70, at
+        assert level(s, 300, at) < -70 and level(s, 2000, at) < -70
+
+
 def test_older_forms_do_not_lose_the_sound(client, data, tmp_path):
     a = media(data, "a" * 16, *colour("red"))
     music = track(client, tmp_path, *tone(500, 3))
     body = project([{"id": OUT1, "clips": [clip(a, 0, 2)], "tracks": [music]}], id=a)
     assert projects.to_state(projects.Project.model_validate(body)) is not None
-    for change in ({"tracks": [{**music, "duck": 6}]}, {"tracks": [{**music, "start": 1}]}, {"loudness": -14}):
+    for change in ({"tracks": [{**music, "duck": 6}]}, {"tracks": [{**music, "start": 1}]}, {"loudness": -14},
+                   {"source_muted": True}, {"tracks": [{**music, "muted": True}]}):
         new = {**body, "outputs": [{**body["outputs"][0], **change}]}
         assert projects.to_state(projects.Project.model_validate(new)) is None
 

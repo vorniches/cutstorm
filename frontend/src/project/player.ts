@@ -5,6 +5,7 @@ import { mediaUrl, safari, useUploads } from "./media";
 import { boxAt } from "./box";
 import { EDGE, Mixer, type Lane } from "./mixer";
 import { clipAt, continues, ducking, durationOf, faded, fitOf, pictureAt, sourceTime, targetSize, voices, type Heard, type Placed, type Shown, type Span } from "./timeline";
+import { keyOf } from "./ops";
 import type { CanvasConfig } from "../captions/types";
 import type { Effect, Media, Source } from "./types";
 
@@ -15,6 +16,8 @@ type State = {
   time: number; playing: boolean; duration: number; peeking: boolean;
   /** How it is listened to here. The export knows nothing of it. */
   volume: number; muted: boolean; speed: number; loop: Loop | null;
+  /** The only sound that is heard: "video", a separate microphone, or a piece under the clips. */
+  solo: string | null;
   /** The video fills the screen. */
   full: boolean;
 };
@@ -22,7 +25,7 @@ type State = {
 const HEARD_AT = "cutstorm-listening-volume";
 const kept = Number(localStorage.getItem(HEARD_AT) ?? 1);
 export const usePlayer = create<State>(() => ({
-  time: 0, playing: false, duration: 0, peeking: false, volume: kept >= 0 && kept <= 1 ? kept : 1, muted: false, speed: 1, loop: null, full: false,
+  time: 0, playing: false, duration: 0, peeking: false, volume: kept >= 0 && kept <= 1 ? kept : 1, muted: false, speed: 1, loop: null, solo: null, full: false,
 }));
 export const SPEEDS = [1, 1.25, 1.5, 2];
 /** Seconds before and after a cut that are repeated. */
@@ -41,6 +44,7 @@ export type Plan = {
   inserts: Shown[];
   /** When somebody speaks in a file. */
   spoken: Record<string, Span[]>;
+  solo?: string | null;
 };
 
 /** A picture this far from the sound runs a little faster or slower until it is `EXACT`; one that is `LOST` jumps. */
@@ -64,6 +68,9 @@ export function lanesOf(plan: Plan): Lane[] {
   const { placed, sources, media } = plan;
   const total = durationOf(placed);
   const lanes: Lane[] = [];
+  const keys = ["video", ...sources.flatMap((s) => s.linked_tracks.map((t) => t.id)), ...plan.heard.map((h) => keyOf(h.track))];
+  const solo = plan.solo && keys.includes(plan.solo) ? plan.solo : null;
+  const on = (key: string | null, muted?: boolean) => (muted || (solo && key !== solo) ? 0 : 1);
   placed.forEach((p, i) => {
     const { clip, start, end } = p;
     const source = sources.find((s) => s.media_id === clip.media_id);
@@ -72,25 +79,25 @@ export function lanesOf(plan: Plan): Lane[] {
     const fadeOut = i + 1 < placed.length && !continues(clip, placed[i + 1].clip) ? EDGE : 0;
     const lane = { start, end, fadeIn, fadeOut };
     if (m?.has_audio && !isUploading(clip.media_id)) {
-      lanes.push({ ...lane, key: `clip ${i}`, file: clip.media_id, from: clip.in_sec, volume: plan.sourceVolume * (source?.volume ?? 1) * clip.volume });
+      lanes.push({ ...lane, key: `clip ${i}`, file: clip.media_id, from: clip.in_sec, volume: on("video") * plan.sourceVolume * (source?.volume ?? 1) * clip.volume });
     }
     for (const t of source?.linked_tracks ?? []) {
-      lanes.push({ ...lane, key: `clip ${i} ${t.id}`, file: t.id, from: clip.in_sec + t.offset, volume: t.volume * clip.volume });
+      lanes.push({ ...lane, key: `clip ${i} ${t.id}`, file: t.id, from: clip.in_sec + t.offset, volume: on(t.id, t.muted) * t.volume * clip.volume });
     }
   });
   for (const { insert, from, to } of plan.inserts) {
     if (media[insert.media_id]?.has_audio) {
-      lanes.push({ key: `insert ${insert.id}`, file: insert.media_id, start: from, end: to, from: insert.in_sec, volume: insert.volume, fadeIn: EDGE, fadeOut: EDGE });
+      lanes.push({ key: `insert ${insert.id}`, file: insert.media_id, start: from, end: to, from: insert.in_sec, volume: on(null) * insert.volume, fadeIn: EDGE, fadeOut: EDGE });
     }
   }
   for (const { effect, start } of plan.effects) {
-    lanes.push({ key: `effect ${effect.id}`, file: effect.track_id, start, end: Math.min(total, start + (effect.duration ?? total)), from: 0, volume: effect.volume });
+    lanes.push({ key: `effect ${effect.id}`, file: effect.track_id, start, end: Math.min(total, start + (effect.duration ?? total)), from: 0, volume: on(null) * effect.volume });
   }
   const voice = plan.heard.some((h) => h.track.duck) ? voices(placed, plan.heard, sources, plan.sourceVolume, (id) => plan.spoken[id] ?? []) : [];
   for (const { track: t, start, end } of plan.heard) {
     const [fadeIn, fadeOut] = faded(end - start, t.fade_in ?? 0, t.fade_out ?? 0);
     lanes.push({
-      key: `track ${t.id}`, file: t.id, start, end, from: t.in_sec ?? 0, volume: t.volume, fadeIn, fadeOut,
+      key: `track ${keyOf(t)}`, file: t.id, start, end, from: t.in_sec ?? 0, volume: on(keyOf(t), t.muted) * t.volume, fadeIn, fadeOut,
       loop: t.loop && t.duration ? t.duration : undefined, corners: t.duck ? ducking(voice, t.duck) : undefined,
     });
   }

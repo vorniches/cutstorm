@@ -60,23 +60,24 @@ export function Stage() {
   useEffect(() => player.attach(picture.current!), []);
 
   const sources = project.sources;
-  const volume = cutting ? 1 : output?.source_volume;
+  const volume = cutting ? 1 : output?.source_muted ? 0 : output?.source_volume;
+  const solo = usePlayer((s) => s.solo);
   const canvasKey = JSON.stringify(canvas);
   const spoken = useSpoken(heard.some((h) => h.track.duck) ? [
     ...placed.filter((p) => media[p.clip.media_id]?.has_audio).map((p) => p.clip.media_id),
     ...sources.flatMap((s) => s.linked_tracks.map((t) => t.id)), ...heard.filter((h) => h.track.role === "voice").map((h) => h.track.id),
   ] : []);
   useEffect(() => {
-    player.setPlan({ placed, media, sources, canvas, heard, sourceVolume: volume ?? 1, effects, inserts, spoken });
+    player.setPlan({ placed, media, sources, canvas, heard, sourceVolume: volume ?? 1, effects, inserts, spoken, solo });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placed, media, sources, canvasKey, heard, volume, effects, inserts, spoken]);
+  }, [placed, media, sources, canvasKey, heard, volume, effects, inserts, spoken, solo]);
 
   const first = placed[0] ? media[placed[0].clip.media_id] ?? undefined : undefined;
   const [tw, th] = targetSize(canvas, first);
   const scale = Math.min(room.w / tw, room.h / th) || 0;
   const shown = useMemo(
-    () => (!cutting && output?.captions.enabled ? outputCaptions(project, output, transcripts, placed) : []),
-    [cutting, project, output, transcripts, placed],
+    () => (!cutting && output?.captions.enabled ? outputCaptions(project, output, transcripts, placed, media) : []),
+    [cutting, project, output, transcripts, placed, media],
   );
   const absent = placed.length > 0 && !first;
   const sourceId = useEditor((s) => s.sourceId);

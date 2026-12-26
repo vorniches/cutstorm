@@ -57,7 +57,7 @@ export function EditWords() {
   const media = useEditor((s) => s.media);
   const transcripts = useEditor((s) => s.transcripts);
   const placed = useMemo(() => (output ? placeOutput(output, media as Record<string, Media>) : []), [output, media]);
-  const shown = useMemo(() => (output ? outputCaptions(project, output, transcripts, placed) : []), [project, output, transcripts, placed]);
+  const shown = useMemo(() => (output ? outputCaptions(project, output, transcripts, placed, media) : []), [project, output, transcripts, placed, media]);
   const active = usePlayer((s) => shown.findIndex((x) => s.time >= x.start && s.time <= x.end));
   const uploads = useUploads();
   const listEl = useRef<HTMLDivElement>(null);
@@ -86,7 +86,7 @@ export function EditWords() {
           if (seen.has(key) || !own[s.index]) return null;
           seen.add(key);
           const change = (f: (list: Segment[]) => Segment[]) => (mediaId ? editTranscript(mediaId, f) : editTrackSegments(output.captions.track, f));
-          return <Sentence key={key} s={own[s.index]} active={i === active} at={s.start} offset={placed.find((p) => p.clip.id === s.clip)} index={s.index} change={change} />;
+          return <Sentence key={key} s={own[s.index]} active={i === active} at={s.start} offset={s.moved ? { start: s.moved, clip: { in_sec: 0 } } : placed.find((p) => p.clip.id === s.clip)} index={s.index} change={change} />;
         })}
         {!shown.length && !wordless.length && <p className="hint">Nothing is said here.</p>}
       </div>

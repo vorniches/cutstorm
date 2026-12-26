@@ -29,7 +29,11 @@ export function place(clips: Clip[], fps: Fps): Placed[] {
   });
 }
 
-export type ShownSegment = Segment & { clip: string; index: number };
+export type ShownSegment = Segment & {
+  clip: string; index: number;
+  /** Of a sound under the output: how much later than in its file this is said. */
+  moved?: number;
+};
 
 /** Captions of the clips in output time. Each says which clip and which segment
  * of the transcript it came from. */
@@ -187,12 +191,12 @@ export function voices(placed: Placed[], heard: Heard[], sources: Source[], sour
     if (clip.volume === 0) continue;
     if (sourceVolume * (source?.volume ?? 1) > 0) add(clip.media_id, clip.in_sec, clip.out_sec, p.start - clip.in_sec);
     for (const t of source?.linked_tracks ?? []) {
-      if (t.volume > 0) add(t.id, clip.in_sec + t.offset, clip.out_sec + t.offset, p.start - clip.in_sec - t.offset);
+      if (t.volume > 0 && !t.muted) add(t.id, clip.in_sec + t.offset, clip.out_sec + t.offset, p.start - clip.in_sec - t.offset);
     }
   }
   for (const { track: t, start, end } of heard) {
     const from = t.in_sec ?? 0;
-    if (t.role === "voice" && t.volume > 0) add(t.id, from, from + end - start, start - from);
+    if (t.role === "voice" && t.volume > 0 && !t.muted) add(t.id, from, from + end - start, start - from);
   }
   return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
@@ -416,10 +420,31 @@ export function transcriptOf(project: Project, transcripts: Record<string, Segme
 }
 
 export function outputCaptions(
-  project: Project, output: Output, transcripts: Record<string, Segment[]>, placed: Placed[],
+  project: Project, output: Output, transcripts: Record<string, Segment[]>, placed: Placed[], media: Record<string, Media | null>,
 ): ShownSegment[] {
   if (output.captions.track === "clips") return captions(placed, (id) => transcriptOf(project, transcripts, id));
-  return (project.track_segments[output.captions.track] ?? []).map((s, index) => ({ ...s, clip: "", index }));
+  const words = project.track_segments[output.captions.track] ?? [];
+  if (!output.tracks.some((t) => t.id === output.captions.track)) return words.map((s, index) => ({ ...s, clip: "", index, moved: 0 }));
+  return trackCaptions(placeTracks(placed, outputFps(output.clips, media as Record<string, Media>), output.tracks), output.captions.track, words);
+}
+
+const plain = (t: Track): boolean => !t.start && t.end == null && !t.in_sec && !t.loop && !t.fade_in && !t.fade_out && !t.duck;
+
+/** Captions of a sound under the output: its words, where it is heard. Of one that begins again, the first round. */
+export function trackCaptions(heard: Heard[], track: string, segments: Segment[]): ShownSegment[] {
+  const pieces = heard.filter((h) => h.track.id === track);
+  if (pieces.some((h) => plain(h.track))) return segments.map((s, index) => ({ ...s, clip: "", index, moved: 0 }));
+  return pieces.flatMap(({ track: t, start, end }) => {
+    const first = t.in_sec ?? 0;
+    const last = first + end - start;
+    const moved = start - first;
+    const at = (x: number) => Math.min(Math.max(x, first), last) + moved;
+    return segments.flatMap((s, index): ShownSegment[] => {
+      const words = (s.words ?? []).filter((w) => w.end > first && w.start < last).map((w) => ({ ...w, start: at(w.start), end: at(w.end) }));
+      if (s.end <= first || s.start >= last || (s.words?.length && !words.length)) return [];
+      return [{ start: at(s.start), end: at(s.end), text: words.length ? words.map((w) => w.text).join(" ").trim() : s.text, words, clip: "", index, moved }];
+    });
+  }).sort((a, b) => a.start - b.start);
 }
 
 export const fitOf = (sources: Source[], clip: Clip): Fit | null => clip.fit ?? sources.find((s) => s.media_id === clip.media_id)?.fit ?? null;

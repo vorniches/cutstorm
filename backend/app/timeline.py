@@ -225,6 +225,29 @@ def captions(placed: list[Placed], transcript: Callable[[str], list[Segment]]) -
     return out
 
 
+def track_captions(heard: list[Heard], track: str, segments: list[Segment]) -> list[Segment]:
+    """Captions of a sound under the output: its words, where it is heard. Of one that begins again, the first round."""
+    out: list[Segment] = []
+    for h in heard:
+        t = h.track
+        if t.id != track:
+            continue
+        if t.plain:
+            return segments
+        first, last, shift = t.in_sec, t.in_sec + h.end - h.start, h.start - t.in_sec
+
+        def moved(at: float) -> float:
+            return min(max(at, first), last) + shift
+
+        for s in segments:
+            words = [Word(start=moved(w.start), end=moved(w.end), text=w.text) for w in s.words if w.end > first and w.start < last]
+            if s.end <= first or s.start >= last or s.words and not words:
+                continue
+            text = " ".join(w.text for w in words).strip() if words else s.text
+            out.append(Segment(start=moved(s.start), end=moved(s.end), text=text, words=words))
+    return sorted(out, key=lambda s: s.start)
+
+
 def framed(
     src: tuple[int, int], target: tuple[int, int], mode: str, x: float, y: float, zoom: float,
 ) -> tuple[float, float, float, float]:

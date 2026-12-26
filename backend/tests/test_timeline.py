@@ -54,6 +54,9 @@ def test_sound(case):
     assert voice == [tuple(pytest.approx(v) for v in x) for x in case["voice"]]
     corners = sound.ducking(voice, case["depth"])
     assert corners == [tuple(pytest.approx(v) for v in x) for x in case["corners"]]
+    for track, want in case["captions"].items():
+        got = timeline.track_captions(heard, track, [Segment(**s) for s in case["words"]])
+        assert [[s.start, s.end, s.text] for s in got] == [[pytest.approx(a), pytest.approx(b), text] for a, b, text in want]
 
 
 @pytest.mark.parametrize("case", CASES["region"], ids=lambda c: c["name"])

@@ -396,6 +396,8 @@ def render(
             segments = timeline.captions(placed, transcript)
         else:
             segments = project.track_segments.get(output.captions.track, [])
+            if any(t.id == output.captions.track for t in output.tracks):
+                segments = timeline.track_captions(pins.tracks(output.tracks), output.captions.track, segments)
     overlay = output.watermark or any(s.text.strip() for s in segments)
 
     with tempfile.TemporaryDirectory(prefix="cutstorm-export-") as tmp:

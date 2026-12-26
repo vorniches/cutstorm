@@ -317,7 +317,7 @@ Stop goes back to where playing was started, and a second press to the beginning
 
 ### Music, voice and loudness
 
-"Add music or voice" in the Sound panel puts a sound under the whole video. Set to Music, it steps back while somebody speaks. "Start here" and "End here" pin its ends to the clips at the playhead, so it stays with them when others are cut. It can fade, skip its beginning, and begin again when it is over. "Clean the voice" makes a new recording with less noise and rumble, even in level, in time with the old one. The old one is kept, and the switch brings it back. "Loudness for YouTube" brings the export to -14 LUFS with peaks below -1 dBTP; the editor keeps playing at its own level.
+"Add music or voice" in the Sound panel puts a sound under the whole video. Set to Music, it steps back while somebody speaks. "Start here" and "End here" pin its ends to the clips at the playhead, so it stays with them when others are cut. It can fade, skip its beginning, and begin again when it is over. On the strip a sound is a bar: drag it to move it, and its edges to cut it. "Again here" lays the same one a second time. Beside every volume are two buttons: one mutes the sound, in the export too, and the other plays nothing else until it is pressed again. "Clean the voice" makes a new recording with less noise and rumble, even in level, in time with the old one. The old one is kept, and the switch brings it back. "Loudness for YouTube" brings the export to -14 LUFS with peaks below -1 dBTP; the editor keeps playing at its own level.
 
 Apart from that, the editor plays the same samples with the same gains as the export. A test compares the two.
 
@@ -330,6 +330,8 @@ Through the API, all of it is in `tracks` and `loudness` of an output:
 ```
 
 `start` and `end` are a moment of a clip or seconds of the output. Without them the sound begins with the video and goes on until one of the two is over. `duck` says by how many dB it steps back. Clips always count as a voice when they are heard; a sound under the output does with `"role": "voice"`. A track with nothing but a `volume` is mixed in as before.
+
+`id` is the file. The same one can be in `tracks` more than once: the later ones have a `key`, 16 hexadecimal digits that are unique in the output. Where it is missing, the server adds one. `"muted": true` on a track, and `"source_muted": true` on the output for the sound of the clips, silence them without touching their volumes. The `track_segments` of a track are in the time of its file, and its captions go where it is heard.
 
 `GET /api/sound/<id>` tells for a media file or an added sound when somebody speaks (`voice`) and its `loudness`. `POST /api/sound/<id>/clean` cleans a voice and answers with a new `extra_audio_id`. Put that into the track as its `id`, and the old one as `raw`. For the sound of the video itself, add it to `linked_tracks` with `"raw": "source"` and set the `volume` of the source to 0.
 

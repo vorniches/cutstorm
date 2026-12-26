@@ -52,6 +52,10 @@ class Track(BaseModel):
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
     # Only for linked tracks: a time of the video plus this is the same moment of the track.
     offset: float = 0.0
+    # Tells it from others made of the same file. Without one, the file does.
+    key: str | None = Field(default=None, pattern=ID)
+    # Not heard, neither here nor in the export. It keeps its volume.
+    muted: bool = False
     # Of a cleaned voice: the track it was made from, or "source" for the sound of the video.
     raw: str | None = Field(default=None, pattern=r"^(source|[a-f0-9]{16})$")
     # The rest is only for sound under a whole output. Music steps back under a voice; clips always are one.
@@ -231,6 +235,7 @@ class Output(BaseModel):
     # Sound laid under the whole output.
     tracks: list[Track] = Field(default_factory=list)
     source_volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    source_muted: bool = False
     loop: bool = False
     watermark: bool = True
     # New clips get the volume that makes them as loud as the others.
@@ -240,6 +245,22 @@ class Output(BaseModel):
     effects: list[Effect] = Field(default_factory=list)
     # Bring the finished sound to this loudness, in LUFS. -14 is what YouTube plays at.
     loudness: float | None = Field(default=None, ge=-40.0, le=-6.0)
+
+    @model_validator(mode="after")
+    def _keys(self) -> "Output":
+        """The same file twice: the later one gets a key, the same one every time."""
+        taken: set[str] = set()
+        for t in self.tracks:
+            n = 0
+            while (t.key or t.id) in taken:
+                n += 1
+                t.key = f"{(int(t.id, 16) + n) % 16 ** 16:016x}"
+            taken.add(t.key or t.id)
+        return self
+
+    @property
+    def muted(self) -> bool:
+        return self.source_muted or any(t.muted for t in self.tracks)
 
     @property
     def plain_sound(self) -> bool:
@@ -280,6 +301,14 @@ class Project(BaseModel):
 
     def fit_of(self, clip: Clip) -> Fit | None:
         return clip.fit or self.source(clip.media_id).fit
+
+    def as_heard(self, output: Output) -> tuple["Project", Output]:
+        """What is muted has no volume."""
+        def quiet(tracks: list[Track]) -> list[Track]:
+            return [t.model_copy(update={"volume": 0.0}) if t.muted else t for t in tracks]
+        sources = [s.model_copy(update={"linked_tracks": quiet(s.linked_tracks)}) for s in self.sources]
+        heard = output.model_copy(update={"tracks": quiet(output.tracks), **({"source_volume": 0.0} if output.source_muted else {})})
+        return self.model_copy(update={"sources": sources}), heard
 
     def output(self, output_id: str) -> Output | None:
         return next((o for o in self.outputs if o.id == output_id), None)
@@ -450,6 +479,8 @@ def to_state(project: Project) -> ProjectState | None:
         return None
     output, source = project.outputs[0], project.sources[0]
     if len(output.clips) != 1 or source.media_id != project.id or output.inserts or output.effects or not output.plain_sound:
+        return None
+    if output.muted or any(t.muted for t in source.linked_tracks):
         return None
     clip = output.clips[0]
     if clip.frame is not None or clip.moves or clip.volume != 1.0 or clip.takes or clip.line or project.fit_of(clip) or not source.plain_sound(clip.in_sec):
