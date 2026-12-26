@@ -8,7 +8,25 @@ import { clipAt, continues, ducking, durationOf, faded, fitOf, pictureAt, source
 import type { CanvasConfig } from "../captions/types";
 import type { Effect, Media, Source } from "./types";
 
-export const usePlayer = create<{ time: number; playing: boolean; duration: number; peeking: boolean }>(() => ({ time: 0, playing: false, duration: 0, peeking: false }));
+/** What is played over and over: a clip, or the moments around the cut before it. */
+export type Loop = { what: "clip" | "cut"; clip: string };
+
+type State = {
+  time: number; playing: boolean; duration: number; peeking: boolean;
+  /** How it is listened to here. The export knows nothing of it. */
+  volume: number; muted: boolean; speed: number; loop: Loop | null;
+  /** The video fills the screen. */
+  full: boolean;
+};
+
+const HEARD_AT = "cutstorm-listening-volume";
+const kept = Number(localStorage.getItem(HEARD_AT) ?? 1);
+export const usePlayer = create<State>(() => ({
+  time: 0, playing: false, duration: 0, peeking: false, volume: kept >= 0 && kept <= 1 ? kept : 1, muted: false, speed: 1, loop: null, full: false,
+}));
+export const SPEEDS = [1, 1.25, 1.5, 2];
+/** Seconds before and after a cut that are repeated. */
+const AROUND = 2;
 
 export type Plan = {
   placed: Placed[];
@@ -86,6 +104,7 @@ class Deck {
   private url = "";
   private wanted: number | null = null;
   private gain: GainNode | null = null;
+  speed = 1;
 
   constructor() {
     const { el } = this;
@@ -107,6 +126,8 @@ class Deck {
     if (this.url !== url) {
       this.url = url;
       this.wanted = null;
+      // A new file starts at this speed.
+      this.el.defaultPlaybackRate = this.speed;
       this.el.src = url;
     }
     // One seek at a time: a finger on the timeline asks for more than a phone can do.
@@ -132,9 +153,9 @@ class Deck {
     if (Math.abs(late) > LOST) return false;
     if (settling) return true;
     if (Math.abs(late) > DRIFT) {
-      const rate = 1 + Math.sign(late) * (!el.muted ? 0.04 : Math.abs(late) > 0.15 ? 0.4 : 0.15);
+      const rate = this.speed * (1 + Math.sign(late) * (!el.muted ? 0.04 : Math.abs(late) > 0.15 ? 0.4 : 0.15));
       if (el.playbackRate !== rate) el.playbackRate = rate;
-    } else if (Math.abs(late) < EXACT && el.playbackRate !== 1) el.playbackRate = 1;
+    } else if (Math.abs(late) < EXACT && el.playbackRate !== this.speed) el.playbackRate = this.speed;
     return true;
   }
   /** The file is over before the clip is. */
@@ -146,7 +167,7 @@ class Deck {
   }
   rest(): void {
     this.el.pause();
-    if (this.el.playbackRate !== 1) this.el.playbackRate = 1;
+    if (this.el.playbackRate !== this.speed) this.el.playbackRate = this.speed;
   }
 }
 
@@ -181,6 +202,12 @@ class Player {
   private slow = { start: safari ? 0.1 : 0.04, cut: safari ? 0.07 : 0 };
   private setOff: { what: "start" | "cut"; at: number } | null = null;
   private fetching: ReturnType<typeof setTimeout> | undefined;
+  /** Where playing began: there a stop goes back to. */
+  private origin = 0;
+
+  constructor() {
+    this.mixer.level = usePlayer.getState().volume;
+  }
 
   attach(stage: HTMLElement): () => void {
     this.stage = stage;
@@ -196,7 +223,7 @@ class Player {
     this.plan = plan;
     const same = this.mixer.set(plan ? lanesOf(plan) : []);
     const duration = plan ? durationOf(plan.placed) : 0;
-    usePlayer.setState({ duration });
+    usePlayer.setState((s) => ({ duration, loop: s.loop && plan?.placed.some((p) => p.clip.id === s.loop!.clip) ? s.loop : null }));
     // Only a volume or a look was changed: what plays goes on.
     if (same && plan && before && plan.placed === before.placed && plan.media === before.media && usePlayer.getState().playing) return this.layout();
     for (const d of this.decks) d.at = -1;
@@ -270,7 +297,7 @@ class Player {
     back.rest();
     if (next >= 0 && back.at !== next) {
       const { clip } = this.plan!.placed[next];
-      const ahead = this.slow.cut > 0.02 ? this.slow.cut : 0;
+      const ahead = this.slow.cut > 0.02 ? this.slow.cut * usePlayer.getState().speed : 0;
       this.stand(back, next, Math.min(clip.in_sec + ahead, Math.max(clip.in_sec, clip.out_sec - 0.05)));
     } else if (next < 0) back.at = -1;
   }
@@ -291,7 +318,7 @@ class Player {
     }
     this.arrange(front, p, m);
     front.el.style.visibility = m.is_audio_only ? "hidden" : "visible";
-    front.volume(isUploading(m.id) ? plan.sourceVolume * (this.source(this.index)?.volume ?? 1) * p.clip.volume : 0, this.mixer.ctx);
+    front.volume(isUploading(m.id) ? this.level() * plan.sourceVolume * (this.source(this.index)?.volume ?? 1) * p.clip.volume : 0, this.mixer.ctx);
   }
 
   private source(i: number): Source | undefined {
@@ -315,13 +342,77 @@ class Player {
     else this.play();
   }
 
+  /** The first stop goes back to where playing began, the next one to the beginning. */
+  stop(): void {
+    const { playing } = usePlayer.getState();
+    this.pause();
+    this.seek(playing ? this.origin : 0);
+  }
+
+  /** To the cut before or after this moment. */
+  toCut(by: 1 | -1): void {
+    const { time, duration, playing } = usePlayer.getState();
+    const cuts = [...(this.plan?.placed.map((p) => p.start) ?? []), duration];
+    // While it plays, a second press has to get past the cut that was just reached.
+    const to = by > 0 ? cuts.find((t) => t > time + 0.02) : cuts.reverse().find((t) => t < time - (playing ? 0.7 : 0.02));
+    if (to !== undefined) this.seek(to);
+    else if (by < 0) this.seek(0);
+  }
+
+  private range(): [number, number] | null {
+    const { loop, duration } = usePlayer.getState();
+    const p = loop && this.plan?.placed.find((x) => x.clip.id === loop.clip);
+    if (!p) return null;
+    return loop.what === "clip" ? [p.start, p.end] : [Math.max(0, p.start - AROUND), Math.min(duration, p.start + AROUND)];
+  }
+
+  /** Repeat a clip, by its id, or the cut that is nearest. */
+  repeat(what: Loop["what"] | null, clip?: string): void {
+    const { placed } = this.plan ?? { placed: [] };
+    const { time } = usePlayer.getState();
+    const cut = placed.slice(1).sort((a, b) => Math.abs(a.start - time) - Math.abs(b.start - time))[0];
+    const id = what === "clip" ? clip ?? placed[this.index]?.clip.id : cut?.clip.id;
+    usePlayer.setState({ loop: what && id ? { what, clip: id } : null });
+    const range = this.range();
+    if (range && (time < range[0] || time >= range[1])) this.seek(range[0]);
+  }
+
+  private level(): number {
+    const { volume, muted } = usePlayer.getState();
+    return muted ? 0 : volume;
+  }
+
+  listen(change: { volume?: number; muted?: boolean }): void {
+    usePlayer.setState(change);
+    if (change.volume !== undefined) localStorage.setItem(HEARD_AT, String(change.volume));
+    this.mixer.level = this.level();
+    this.layout();
+  }
+
+  setSpeed(speed: number): void {
+    usePlayer.setState({ speed });
+    this.mixer.stop();
+    this.mixer.speed = speed;
+    for (const d of this.decks) d.speed = speed;
+    if (usePlayer.getState().playing) this.wait();
+    else for (const d of this.decks) d.rest();
+  }
+
+  /** How loud it is now, in dB. Above 0 the export would crackle. */
+  peak(): number {
+    return this.mixer.peak();
+  }
+
   play(): void {
     const { plan } = this;
     if (!plan?.placed.length) return;
     this.unlock();
     const { time, duration } = usePlayer.getState();
-    if (time >= duration - 0.05) this.seek(0);
+    const range = this.range();
+    if (range && (time < range[0] || time >= range[1] - 0.05)) this.seek(range[0]);
+    else if (time >= duration - 0.05) this.seek(0);
     else if (this.decks[this.front].at !== this.index) this.seek(time);
+    this.origin = usePlayer.getState().time;
     usePlayer.setState({ playing: true });
     this.layout();
     this.wait();
@@ -352,7 +443,7 @@ class Player {
     const deck = this.decks[this.front];
     if (this.media(this.index) && !deck.ready && !deck.el.error) return false;
     if (!this.mixer.audible && waited < WAKING) return false;
-    return this.mixer.prepare(time) || waited > PATIENCE;
+    return this.mixer.ready(time) || waited > PATIENCE;
   }
 
   private tick = (): void => {
@@ -370,6 +461,8 @@ class Player {
       this.setOff = { what: "start", at: now };
     }
     const time = mixer.time();
+    const range = this.range();
+    if (range && time >= range[1] - 1e-6) return this.seek(range[0]);
     let p = plan.placed[this.index];
     while (time >= p.end - 1e-6) {
       const next = this.index + 1;
@@ -391,7 +484,7 @@ class Player {
     if (this.setOff && now - this.setOff.at > 250) {
       const { what } = this.setOff;
       this.setOff = null;
-      if (!deck.over(at)) this.slow[what] = Math.min(0.25, Math.max(0, this.slow[what] + at - deck.el.currentTime));
+      if (!deck.over(at)) this.slow[what] = Math.min(0.25, Math.max(0, this.slow[what] + (at - deck.el.currentTime) / usePlayer.getState().speed));
     }
     if (deck.at >= 0 && !deck.over(at)) {
       if (!deck.follow(at, !!this.setOff)) {

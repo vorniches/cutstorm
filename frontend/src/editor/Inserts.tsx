@@ -117,12 +117,13 @@ function InsertVideo({ x, m }: { x: Shown; m: Media }) {
     el.muted = true;
     /** Keep to the clips. The last frame stays when the file is over. */
     const sync = () => {
-      const { time, playing } = usePlayer.getState();
+      const { time, playing, speed } = usePlayer.getState();
       if (el.readyState === 0 || el.seeking) return;
       const seen = time >= start - 1e-6 && time < end;
       const last = Math.max(0, el.duration - 0.04);
       const at = Math.min(last, seen ? in_sec + time - start : in_sec);
       const runs = seen && playing && at < last;
+      if (el.playbackRate !== speed) el.playbackRate = speed;
       if (Math.abs(el.currentTime - at) > (runs ? 0.15 : 0.01)) el.currentTime = at;
       if (!runs) el.pause();
       else if (el.paused) void el.play().catch(() => {});

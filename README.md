@@ -311,6 +311,10 @@ An insert can also come and go in motion. In the panel, choose how it arrives an
 - `start` is when the insert has arrived, and `end` is when it begins to leave. The motions lie outside of the two, so a sound on `start` falls on the landing.
 - `push` 0.05 makes it grow by 5 % from its first frame to its last.
 
+### Playing
+
+Stop goes back to where playing was started, and a second press to the beginning. The buttons beside it go from cut to cut. The menu on the right plays at up to twice the speed without raising voices, and repeats the clip or two seconds on both sides of the nearest cut while you work on it. The volume and the switch next to it are only for listening: nothing of that is in the export. The level above the slider is that of the video itself, and it turns red when the sound is too loud for a file. The "?" at the top lists the keys.
+
 ### Music, voice and loudness
 
 "Add music or voice" in the Sound panel puts a sound under the whole video. Set to Music, it steps back while somebody speaks. "Start here" and "End here" pin its ends to the clips at the playhead, so it stays with them when others are cut. It can fade, skip its beginning, and begin again when it is over. "Clean the voice" makes a new recording with less noise and rumble, even in level, in time with the old one. The old one is kept, and the switch brings it back. "Loudness for YouTube" brings the export to -14 LUFS with peaks below -1 dBTP; the editor keeps playing at its own level.

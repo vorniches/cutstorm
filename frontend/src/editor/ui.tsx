@@ -16,12 +16,15 @@ const PATHS: Record<string, string> = {
   export: "M12 16V4M7 9l5-5 5 5M5 14v6h14v-6",
   down: "M12 4v12M7 11l5 5 5-5M5 20h14", link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
   edit: "M4 20l1-5L16 4l4 4L9 19zM14 6l4 4",
+  stop: "M6 6h12v12H6z", "cut-back": "M6 5v14M19 5l-9 7 9 7z", "cut-on": "M18 5v14M5 5l9 7-9 7z",
+  repeat: "M17 3l4 4-4 4M3 12V9a2 2 0 0 1 2-2h16M7 21l-4-4 4-4M21 12v3a2 2 0 0 1-2 2H3", speed: "M4 18a9 9 0 1 1 16 0M12 14l4-5",
+  muted: "M4 10v4h4l5 4V6L8 10zM17 10l4 4M21 10l-4 4", full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5", small: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
   help: "M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 18v.01", fold: "M6 9l6 6 6-6", check: "M5 12l5 5 9-11", minus: "M5 12h14",
 };
 
 export function Icon({ name, size = 20 }: { name: string; size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill={name === "play" ? "currentColor" : "none"} stroke="currentColor"
+    <svg width={size} height={size} viewBox="0 0 24 24" fill={["play", "stop", "cut-back", "cut-on"].includes(name) ? "currentColor" : "none"} stroke="currentColor"
       strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d={PATHS[name]} />
     </svg>

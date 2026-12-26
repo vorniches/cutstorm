@@ -15,7 +15,6 @@ import { InsertLayer, InsertMover, useLayer } from "./Inserts";
 import { FitLayer } from "./Fit";
 import { LiveFrame } from "./Live";
 import { Watermark } from "./Watermark";
-import { clock, Icon } from "./ui";
 
 export function wholeSource(m: Media): Placed[] {
   const clip: Clip = { id: "source", media_id: m.id, in_sec: 0, out_sec: m.duration, volume: 1, frame: null, moves: [], takes: [] };
@@ -198,24 +197,6 @@ function Cropper({ crop }: { crop: CustomCrop }) {
             });
           })} />
       ))}
-    </div>
-  );
-}
-
-export function Transport() {
-  const { time, playing, duration } = usePlayer();
-  const step = (d: number) => {
-    player.pause();
-    player.seek(time + d);
-  };
-  return (
-    <div className="transport">
-      <button type="button" className="icon" onClick={() => step(-1 / 30)} aria-label="One frame back"><Icon name="left" /></button>
-      <button type="button" className="icon play" onClick={() => player.toggle()} aria-label={playing ? "Pause" : "Play"} data-testid="play" data-playing={playing}>
-        <Icon name={playing ? "pause" : "play"} size={24} />
-      </button>
-      <button type="button" className="icon" onClick={() => step(1 / 30)} aria-label="One frame forward"><Icon name="right" /></button>
-      <span className="time" data-testid="time">{clock(time, true)} / {clock(duration, true)}</span>
     </div>
   );
 }

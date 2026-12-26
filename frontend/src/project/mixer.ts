@@ -1,5 +1,6 @@
 /** Plays the sound of an output, put together from the same places and numbers as in backend/app/clips_export.py.
  * The clock of its audio is the clock of the whole preview: the pictures follow it. */
+import { Stretch } from "./stretch";
 import type { Corner } from "./timeline";
 
 const RATE = 48000;
@@ -10,6 +11,9 @@ const AHEAD = 0.4;
 const EARLY = 8;
 /** From starting to the first sound. */
 const LEAD = 0.04;
+/** Played faster, the mix is made in parts of so many samples, and so many seconds before they are heard. */
+const PART = RATE;
+const MADE = 4;
 /** Two minutes of sound take 46 MB. */
 const KEPT = 48;
 /** A sound that starts or stops abruptly at a cut clicks. The same as FADE in backend/app/clips_export.py. */
@@ -72,6 +76,10 @@ export function gainAt(corners: Corner[], t: number): number {
 const factor = (dB: number) => 10 ** (dB / 20);
 
 type Channel = { volume: GainNode; last: GainNode };
+/** Where all sounds meet. Listening more quietly changes `level`, and not what is measured before it. */
+type Bus = { all: GainNode; level: GainNode; sides: AnalyserNode[] };
+/** Sound that is played faster: from which moment, what is mixed next, and how much of it was handed over. In samples. */
+type Fast = { from: number; stretch: Stretch; next: number; at: number; busy: boolean };
 
 export class Mixer {
   ctx: AudioContext | null = null;
@@ -86,7 +94,63 @@ export class Mixer {
   private from = 0;
   private loud = false;
   private last = 0;
+  private bus: Bus | null = null;
+  private fast: Fast | null = null;
+  /** When the sound of `from` is heard, on the audio clock. */
+  private began = 0;
+  private wave = new Float32Array(2048);
+  private loudness = 1;
+  private rate = 1;
   running = false;
+
+  /** How loud it is here. The export knows nothing of it. */
+  set level(v: number) {
+    this.loudness = v;
+    if (this.bus) this.bus.level.gain.setTargetAtTime(v, this.ctx!.currentTime, 0.01);
+  }
+
+  get speed(): number {
+    return this.rate;
+  }
+  /** Only while nothing runs. */
+  set speed(v: number) {
+    this.rate = v;
+    this.fast = null;
+  }
+
+  /** The highest level of the last moments, in dB below what a file can hold. */
+  peak(): number {
+    let top = 0;
+    if (this.running && this.bus) {
+      for (const side of this.bus.sides) {
+        side.getFloatTimeDomainData(this.wave);
+        for (const v of this.wave) top = Math.max(top, Math.abs(v));
+      }
+    }
+    return 20 * Math.log10(Math.max(1e-6, top));
+  }
+
+  private out(): AudioNode {
+    const ctx = this.ctx!;
+    if (ctx instanceof OfflineAudioContext) return ctx.destination;
+    if (!this.bus) {
+      const [all, level, split] = [ctx.createGain(), ctx.createGain(), ctx.createChannelSplitter(2)];
+      // One channel would come out on the left only.
+      all.channelCount = 2;
+      all.channelCountMode = "explicit";
+      level.gain.value = this.loudness;
+      all.connect(level).connect(ctx.destination);
+      all.connect(split);
+      const sides = [0, 1].map((n) => {
+        const node = ctx.createAnalyser();
+        node.fftSize = this.wave.length;
+        split.connect(node, n);
+        return node;
+      });
+      this.bus = { all, level, sides };
+    }
+    return this.bus.all;
+  }
 
   /** Has to be called from a tap: before that, browsers let nothing sound. */
   unlock(): void {
@@ -108,14 +172,17 @@ export class Mixer {
   set(lanes: Lane[]): boolean {
     const shape = (l: Lane[]) => JSON.stringify(l.map(({ volume: _v, ...rest }) => rest));
     const same = shape(lanes) === shape(this.lanes);
+    // What is mixed ahead has the old volumes in it.
+    const kept = same && (this.speed === 1 || JSON.stringify(lanes) === JSON.stringify(this.lanes));
     this.lanes = lanes;
+    if (!kept) this.fast = null;
     if (same) {
       for (const l of lanes) {
         const c = this.channels.get(l.key);
         if (c) c.volume.gain.setTargetAtTime(l.volume, this.ctx!.currentTime, 0.01);
       }
     }
-    return same;
+    return kept;
   }
 
   /** Let it run from a time on, heard after so many seconds. */
@@ -126,11 +193,16 @@ export class Mixer {
     this.since = performance.now();
     this.from = this.last = t;
     this.running = true;
+    if (this.loud && this.speed !== 1) {
+      this.began = Math.ceil((this.ctx!.currentTime + Math.max(0.01, wait - (this.ctx!.outputLatency || 0))) * RATE);
+      if (this.fast?.from !== t || this.fast.at) this.fast = this.faster(t);
+    }
     this.feed();
   }
 
   stop(): void {
     this.running = false;
+    this.fast = null;
     this.silence();
   }
 
@@ -148,9 +220,20 @@ export class Mixer {
     // The audio came after the picture had started, or a call has taken it away.
     if (this.loud !== this.audible) this.start(this.last);
     const late = ctx?.outputLatency || 0;
-    const t = this.loud ? ctx!.currentTime - this.zero / RATE - late : this.from + (performance.now() - this.since) / 1000;
+    const t = !this.loud ? this.from + (this.speed * (performance.now() - this.since)) / 1000
+      : this.speed === 1 ? ctx!.currentTime - this.zero / RATE - late
+      : this.from + this.speed * (ctx!.currentTime - this.began / RATE - late);
     this.last = Math.max(this.last, t);
     return this.last;
+  }
+
+  /** Playing can begin at this time. */
+  ready(t: number): boolean {
+    if (!this.prepare(t)) return false;
+    if (this.speed === 1 || !this.audible) return true;
+    if (this.fast?.from !== t) this.fast = this.faster(t);
+    void this.mixAhead();
+    return this.fast.next > frames(t);
   }
 
   /** Fetch what will be heard from a time on. True when the beginning of it is here. */
@@ -203,11 +286,19 @@ export class Mixer {
     const now = this.last;
     this.prepare(now);
     if (!this.loud || !this.audible) return;
+    if (this.speed !== 1) {
+      void this.mixAhead();
+      return this.handOverFaster();
+    }
+    const soonest = Math.ceil((this.ctx!.currentTime + 0.005) * RATE) - this.zero;
+    this.handOver(soonest, Math.max(soonest, frames(now)) + frames(AHEAD));
+  }
+
+  private handOver(soonest: number, until: number): void {
     const ctx = this.ctx!;
-    const soonest = Math.ceil((ctx.currentTime + 0.005) * RATE) - this.zero;
     for (const lane of this.lanes) {
       if (!lane.volume) continue;
-      for (const c of chunks(lane, soonest, Math.max(soonest, frames(now)) + frames(AHEAD))) {
+      for (const c of chunks(lane, soonest, until)) {
         const piece = this.pieces.get(c.url);
         if (this.playing.has(c.id) || typeof piece !== "object") continue;
         const late = Math.max(0, soonest - c.at);
@@ -220,6 +311,61 @@ export class Mixer {
         node.start((this.zero + c.at + late) / RATE, (c.skip + late) / RATE, count / RATE);
         this.playing.set(c.id, node);
       }
+    }
+  }
+
+  private faster(t: number): Fast {
+    return { from: t, stretch: new Stretch(this.speed), next: frames(t), at: 0, busy: false };
+  }
+
+  /** Mix the next part, once its sounds are here. */
+  private async mixAhead(): Promise<void> {
+    const f = this.fast;
+    if (!f || f.busy || f.next > frames((this.running ? this.last : f.from) + MADE)) return;
+    for (const lane of this.lanes) {
+      if (!lane.volume) continue;
+      for (const c of chunks(lane, f.next, f.next + PART)) {
+        const piece = this.pieces.get(c.url);
+        if (!piece || piece === "coming") return;
+      }
+    }
+    f.busy = true;
+    const mix = new Mixer();
+    // Begin a little earlier, so that nothing at the very start is late.
+    const lead = RATE / 10;
+    const ctx = new OfflineAudioContext(2, lead + PART, RATE);
+    mix.ctx = ctx as unknown as AudioContext;
+    mix.lanes = this.lanes;
+    mix.pieces = this.pieces;
+    mix.zero = lead - f.next;
+    mix.handOver(f.next - lead, f.next + PART);
+    const made = await ctx.startRendering();
+    f.busy = false;
+    if (this.fast !== f) return;
+    f.stretch.push([made.getChannelData(0).slice(lead), made.getChannelData(1).slice(lead)]);
+    f.next += PART;
+    if (this.running) this.feed();
+  }
+
+  private handOverFaster(): void {
+    const [f, ctx] = [this.fast!, this.ctx!];
+    while (this.began + f.at < (ctx.currentTime + AHEAD) * RATE) {
+      const sides = f.stretch.pull();
+      if (!sides) return;
+      const count = sides[0].length;
+      const id = `fast ${f.at}`;
+      const when = (this.began + f.at) / RATE;
+      f.at += count;
+      const late = Math.max(0, ctx.currentTime + 0.005 - when);
+      if (late >= count / RATE) continue;
+      const buffer = new AudioBuffer({ length: count, numberOfChannels: 2, sampleRate: RATE });
+      sides.forEach((x, n) => buffer.getChannelData(n).set(x));
+      const node = ctx.createBufferSource();
+      node.buffer = buffer;
+      node.connect(this.out());
+      node.onended = () => this.playing.get(id) === node && this.playing.delete(id);
+      node.start(when + late, late);
+      this.playing.set(id, node);
     }
   }
 
@@ -251,7 +397,7 @@ export class Mixer {
       // A straight line in dB.
       for (const [t, dB] of corners) if (t > t0) gain.exponentialRampToValueAtTime(factor(dB), when(t));
     }
-    last.connect(ctx.destination);
+    last.connect(this.out());
     const made = { volume, last };
     this.channels.set(lane.key, made);
     return made;

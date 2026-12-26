@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import logoUrl from "../assets/lockup.png";
+import { usePlayer } from "../project/player";
 import { currentOutput, edit, editOutput, hasLive, redo, set, undo, useEditor, type Panel, type View } from "../project/store";
 import { followExports } from "../project/exports";
 import { followRedraws } from "../project/live";
@@ -12,7 +13,8 @@ import { CaptionsPanel, closePanel, FramePanel, PausesPanel, SoundPanel } from "
 import { InsertsPanel } from "./Inserts";
 import { FitPanel } from "./Fit";
 import { SettingsPanel } from "./Live";
-import { Stage, Transport, usePlaced } from "./Stage";
+import { Stage, usePlaced } from "./Stage";
+import { Transport } from "./Transport";
 import { CutStrip, EditStrip, EditTools, MarkButton, OutputList, SourceTabs, Tiles, Uploads, useMarking } from "./Views";
 import { TakesPanel } from "./Takes";
 import { EditWords, PickWords } from "./Words";
@@ -79,6 +81,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   useEffect(() => followExports(id), [id]);
   useEffect(() => followRedraws(id), [id]);
   const live = useEditor(hasLive);
+  const full = usePlayer((s) => s.full);
 
   // The panels of a wide window are tabs: one is always open.
   const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound", "inserts", "takes", ...(live ? ["settings" as const] : [])];
@@ -121,7 +124,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
             <OutputList onOpen={openOutput} />
           </aside>
         )}
-        <section className="centre">
+        <section className={`centre${full ? " full" : ""}`}>
           {!wide && <Uploads />}
           <Stage />
           <Transport />
