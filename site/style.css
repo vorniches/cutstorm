@@ -86,6 +86,29 @@ footer a:first-child { margin-left: 0; }
 .doc :not(pre) > code, .ways p code { background: var(--surface); border-radius: 3px; padding: 0.1em 0.35em; font-size: 0.88em; }
 .doc td, .doc th { text-align: left; padding: 8px 24px 8px 0; border-bottom: 1px solid var(--line); }
 
+/* A wide window: what is shown fits its height, and the words stand beside it. */
+@media (min-width: 861px) {
+  :root { --view: calc(100svh - var(--strip)); }
+  h1 { font-size: clamp(56px, min(10.6vw, 16svh), 186px); }
+  .trailer > video, .trailer > p { width: min(100%, max(480px, (var(--view) - 48px) * 16 / 9)); max-width: none; margin-inline: auto; }
+}
+@media (min-width: 1100px) {
+  main > section[id] { padding-top: 0; margin-top: clamp(88px, 11vw, 176px); }
+  #ask, #yours { display: grid; column-gap: clamp(40px, 5vw, 112px); }
+  #ask h2, #yours h2 { font-size: clamp(44px, min(4.8vw, 11svh), 112px); }
+  #ask { --tall: max(280px, min(37vw, var(--view) - 250px)); grid-template-columns: 1fr auto; }
+  .cases { margin-top: 0; gap: clamp(20px, 2vw, 40px); grid-template-columns: calc(var(--tall) * 0.5625) repeat(2, calc(var(--tall) * 0.45)); }
+  .cases q { font-size: clamp(17px, 1.05vw, 24px); }
+  .first q { font-size: clamp(21px, min(1.7vw, 3.4svh), 40px); }
+  #yours { grid-template: auto 1fr / minmax(300px, 1fr) minmax(0, 3.4fr); }
+  .editor { grid-area: 1 / 2 / 3 / 3; justify-self: end; align-self: start; margin-top: 0; width: min(100%, max(560px, (var(--view) - 80px) * 2.14)); }
+}
+@media (min-width: 1600px) {
+  #does, #start, #questions { display: grid; grid-template-columns: 1fr 2.2fr; column-gap: clamp(40px, 5vw, 112px); }
+  #does > :not(h2), #start > :not(h2), #questions > :not(h2) { grid-column: 2; }
+  .does, .ways, .faq { margin-top: 0; }
+  .faq h3:first-child { margin-top: 0; }
+}
 @media (max-width: 860px) {
   :root { --strip: 48px; }
   .pitch, .ways { grid-template-columns: 1fr; }
