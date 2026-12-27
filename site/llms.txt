@@ -1,13 +1,14 @@
 # Cut/Storm
 
-> A free, open-source video editor that AI agents drive over a local HTTP API and people use in the browser, both on the same project. It runs on the user's own computer, without an account, a cloud or an API key. License: MIT.
+> A free, open-source video editor that AI agents drive over a local HTTP API and people use in the browser, both on the same project, from the script to the export. It runs on the user's own computer, without an account, a cloud or an API key. License: MIT.
 
-Use it when somebody wants a moment cut out of a link or a file, vertical shorts from a long video, captions, joined clips, music under a voice, or an MP4 or GIF at the end. It does not generate footage, and it does not choose what is worth cutting: the agent does.
+Use it when somebody wants a video made from a script or an idea, a draft before anything is recorded, animated scenes from HTML, a voice-over matched to a script, pictures, sounds and camera moves placed on words, captions, music under a voice, a moment cut out of a link or a file, vertical shorts from a long video, or an MP4 or GIF at the end. The agent and the human bring the story, the words and the code of the scenes. Cut/Storm draws the scenes and puts everything together. It is not a generative video model.
 
 ## Start here
 
-- [SKILL.md]({{BASE}}/SKILL.md): the whole way from a link to a finished clip, with commands that can be run as they are
+- [SKILL.md]({{BASE}}/SKILL.md): the whole way from a script, or from a link, to a finished video, with code that can be run as it is
 - [Guide to the API]({{BASE}}/agents.md): every step with its request and its answer
+- [sketch.html]({{BASE}}/examples/sketch.html): an animated scene, as an agent writes it for `POST /api/live`
 
 ## More
 

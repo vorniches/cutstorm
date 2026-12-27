@@ -1,6 +1,6 @@
 # Cut/Storm for agents
 
-**To edit a video for somebody:** follow [skills/cutstorm/SKILL.md](skills/cutstorm/SKILL.md). It goes from a link or a file to a finished clip. [docs/agents.md](docs/agents.md) shows every request with its answer, the [README](README.md) has the project format and the rest.
+**To make or edit a video for somebody:** follow [skills/cutstorm/SKILL.md](skills/cutstorm/SKILL.md). It goes from a script, a link or a file to a finished video. [docs/agents.md](docs/agents.md) shows every request with its answer, the [README](README.md) has the project format and the rest.
 
 **To change Cut/Storm itself:**
 

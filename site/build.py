@@ -34,13 +34,18 @@ def write(path, text):
     out.write_text(text.replace("{{BASE}}", BASE))
 
 
+def links(text):
+    """What the guide links to in the repository, for a reader who is not there."""
+    text = text.replace("(../site/examples/", f"({BASE}/examples/").replace("(../skills/cutstorm/SKILL.md", f"({BASE}/SKILL.md")
+    return text.replace("(../README.md", "(https://github.com/vorniches/cutstorm/blob/master/README.md")
+
+
 def guide(text):
-    text = text.replace("(../README.md", "(https://github.com/vorniches/cutstorm/blob/master/README.md")
     html = markdown.markdown(text, extensions=["fenced_code", "tables", "toc"])
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How an AI agent edits video with Cut/Storm: the API step by step</title>
-<meta name="description" content="Take in a part of a YouTube video or a file, find the cuts, set the clip, export and download: every step of the Cut/Storm API with its request and its answer.">
+<title>How an AI agent makes a video with Cut/Storm: the API step by step</title>
+<meta name="description" content="From a script to a finished video, or from a link to a clip: every step of the Cut/Storm API with its request and its answer.">
 <link rel="canonical" href="{BASE}/agents/"><link rel="alternate" type="text/markdown" href="{BASE}/agents.md">
 <link rel="icon" href="../media/icon-32.png"><link rel="stylesheet" href="../style.css"></head>
 <body><main class="doc"><a href="../"><img src="../media/logo-dark.png" alt="Cut/Storm" width="240" height="40"></a>
@@ -65,8 +70,10 @@ def main():
         "skills": [{"name": "cutstorm", "type": "skill-md", "description": description, "url": "cutstorm/SKILL.md",
                     "digest": "sha256:" + hashlib.sha256((DIST / "SKILL.md").read_bytes()).hexdigest()}],
     }, indent=2) + "\n")
+    shutil.copytree(HERE / "examples", DIST / "examples")
     text = (ROOT / "docs/agents.md").read_text()
-    write("agents.md", text.replace("(../README.md", "(https://github.com/vorniches/cutstorm/blob/master/README.md"))
+    text = links(text)
+    write("agents.md", text)
     write("agents/index.html", guide(text))
     pages = {"/": changed(HERE), "/agents/": changed(ROOT / "docs/agents.md")}
     write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'

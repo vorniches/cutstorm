@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- A sketch that an agent drew for one line of a script: "There's a guy running under the tracks with the train on
+     his head." Send it to POST /api/live and it becomes a clip. -->
+<html lang="en">
+<meta charset="utf-8">
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #18181b } canvas { width: 100vw; height: 100vh; display: block }</style>
+<canvas></canvas>
+<script>
+const canvas = document.querySelector("canvas"), c = canvas.getContext("2d");
+const LIME = "#d9f224", PAPER = "#f6f4ef", DARK = "#18181b", EARTH = "#2d2d33", STEP = 0.36;
+const ease = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+let values, boil = 0;
+
+/** A line as a hand draws it: never twice the same, but always the same at the same moment. */
+const shake = (n) => { const s = Math.sin(n * 127.1 + boil * 311.7) * 43758.5; return (s - Math.floor(s) - 0.5) * 7; };
+function line(points, { color = PAPER, width = 13, fill, close } = {}) {
+  c.beginPath();
+  points.forEach(([x, y], i) => c[i ? "lineTo" : "moveTo"](x + shake(x + i), y + shake(y * 1.7 + i)));
+  if (close) c.closePath();
+  if (fill) { c.fillStyle = fill; c.fill(); }
+  c.strokeStyle = color; c.lineWidth = width; c.lineCap = c.lineJoin = "round"; c.stroke();
+}
+const box = (x, y, w, h, o) => line([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], { close: true, ...o });
+const limb = (x, y, a, b, l1, l2, o) => { const k = [x + Math.sin(a) * l1, y + Math.cos(a) * l1]; line([[x, y], k, [k[0] + Math.sin(b) * l2, k[1] + Math.cos(b) * l2]], { width: 26, ...o }); };
+
+function paint(t) {
+  const below = values.scene === "below", open = below ? ease(t / 0.45) : 0;
+  boil = Math.floor(t * 8);
+  c.setTransform(canvas.width / 1920, 0, 0, canvas.width / 1920, 0, 0);
+  c.fillStyle = DARK; c.fillRect(0, 0, 1920, 1080);
+  const run = (t / STEP) * Math.PI, bob = below ? Math.abs(Math.sin(run)) * -20 * open : Math.sin(t * 9) * 3;
+  const zoom = 1.06 - 0.06 * open, floor = 640 - 230 * open;
+  c.translate(960, floor); c.scale(zoom, zoom);
+  // The tunnel goes by.
+  for (let i = -5; i < 7; i++) { const x = i * 330 - ((t * 620) % 330); line([[x, -470], [x + 120, -470]], { color: "#7a7a84", width: 16 }); }
+  // What is under the tracks, until it is opened.
+  c.fillStyle = EARTH; c.fillRect(-1200, 0, 2400, 900);
+  if (open) { c.fillStyle = DARK; c.fillRect(-1200, 0, 2400, 505 * open); line([[-1200, 505 * open], [1200, 505 * open]], { color: "#7a7a84" }); }
+  for (let i = -8; i < 10; i++) { const x = i * 150 - ((t * 620) % 150); if (Math.abs(x) > 105 || !open) line([[x, 8], [x + 62, 8]], { color: "#7a7a84", width: 18 }); }
+  if (open) {
+    c.save(); c.beginPath(); c.rect(-1200, -40, 2400, 545 * open + 65); c.clip(); c.translate(0, bob);
+    const a = Math.sin(run);
+    limb(8, 290, -a * 0.95, -a * 0.95 - Math.max(0, Math.cos(run)) * 1.2 - 0.12, 108, 108, { color: "#a9a9b2" });
+    limb(8, 130, a * 0.9, a * 0.9 + 1.2, 74, 70, { color: "#a9a9b2" });
+    line([[14, 105], [0, 290]], { width: 62 });
+    limb(0, 290, a * 0.95, a * 0.95 - Math.max(0, -Math.cos(run)) * 1.2 - 0.12, 108, 108);
+    limb(4, 130, -a * 0.9, -a * 0.9 + 1.2, 74, 70, { color: LIME });
+    box(-46, -34, 104, 122, { fill: DARK });
+    line([[8, 26], [8, 30]], { width: 15 }); line([[40, 26], [40, 30]], { width: 15 }); line([[4, 62], [42, 60]], { width: 9 });
+    c.restore();
+  }
+  // The train.
+  c.translate(0, bob);
+  box(-245, -232, 490, 212, { fill: LIME, color: PAPER });
+  for (const x of [-205, -95, 15]) box(x, -190, 78, 72, { fill: DARK, width: 9 });
+  box(130, -196, 78, 150, { fill: DARK, width: 9 });
+  line([[-235, -78], [118, -78]], { color: DARK, width: 9 });
+  c.fillStyle = "rgba(246,244,239,.13)"; c.beginPath(); c.moveTo(250, -70); c.lineTo(900, -190); c.lineTo(900, 90); c.closePath(); c.fill();
+}
+
+window.clip = {
+  settings: [
+    { id: "scene", type: "choice", label: "Scene", options: ["above", "below"], value: "above" },
+    { id: "seconds", type: "number", label: "Seconds", min: 1, max: 12, step: 0.5, value: 8 },
+  ],
+  canvas,
+  async open(v) { values = v; canvas.width = innerWidth; canvas.height = innerHeight; return { duration: v.seconds, fps: 30 }; },
+  async draw(t) { paint(t); },
+};
+</script>
+</html>

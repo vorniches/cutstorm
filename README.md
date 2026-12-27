@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-Self-hosted video editor for shorts: cut one long video into many, join many small ones into one, add captions. Edit on the computer or on your phone, while the computer does the work. Runs as a single Docker container.
+A video editor for AI agents and their humans, from the script to the export. Your agent drafts the video, draws scenes, cuts, captions and mixes it over a local API. You record your voice and change anything by hand in the same project, on the computer or on your phone. Self-hosted, in a single Docker container.
 
 <p align="center">
   <img src="docs/editor.jpg" alt="Cut/Storm on a computer and on a phone">
@@ -21,7 +21,9 @@ Self-hosted video editor for shorts: cut one long video into many, join many sma
 
 ## About
 
-Cut/Storm is a browser-based video editor focused on short-video workflows. You can drop video files or paste a URL, cut them into clips, put the clips in order, change the aspect ratio or crop them, mix in additional audio tracks, remove pauses, and export finished MP4s. Built into the same pipeline is Whisper-based automatic subtitling with a visual editor for the transcript and caption styles; when you export, ffmpeg burns the subtitles into the video.
+Cut/Storm is a browser-based video editor that an agent can work in as well as you can. A video can begin with a script: the agent puts its lines on the timeline before anybody has read them, writes scenes as HTML pages and pins pictures, sounds and camera moves to the words. When you record a line, everything goes to the same words in your reading.
+
+It can also begin with footage. You can drop video files or paste a URL, cut them into clips, put the clips in order, change the aspect ratio or crop them, mix in additional audio tracks, remove pauses, and export finished MP4s. Built into the same pipeline is Whisper-based automatic subtitling with a visual editor for the transcript and caption styles; when you export, ffmpeg burns the subtitles into the video.
 
 Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg encoding — runs inside one Docker container on the host machine. No external APIs are called, no account is required, source material never leaves the machine. All project files live under `./data/` and persist across container rebuilds.
 
@@ -38,6 +40,10 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] HEVC videos (iPhone recordings) play and seek smoothly through an automatic H.264 preview
     - [ ] Batch URL import
     - [ ] Cookies for age-gated / private content
+- [x] **Begin with a script** (with an agent, over the API)
+    - [x] Lines on the timeline before anybody has read them, with captions
+    - [x] Animated scenes, titles and charts from HTML pages, with settings in the editor
+    - [x] Recorded lines are found by their words and take the place of the draft; what was pinned to a word stays on it
 - [x] **Transcribe locally**
     - [x] Whisper + WhisperX with word-level alignment
     - [x] Pick model per-upload (tiny / small / large-v3)

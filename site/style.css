@@ -52,6 +52,8 @@ main > section[id] { padding: clamp(88px, 11vw, 176px) var(--edge) 0; }
 .does div { display: grid; grid-template-columns: minmax(200px, 1fr) 2fr; gap: 8px 48px; padding: 24px 0; border-bottom: 1px solid var(--line); }
 .does dt { font: 400 34px/1.15 Anton, sans-serif; }
 .does dd { max-width: 38em; font-size: 20px; }
+.does q { quotes: none; display: block; margin-top: 8px; font-weight: 600; }
+.does q::before { content: ">"; color: var(--lime); margin-right: 0.45em; }
 .does + .lead { margin-top: 48px; }
 
 .ways { display: grid; grid-template-columns: 1fr 1fr; gap: 48px clamp(32px, 6vw, 112px); margin-top: 48px; }

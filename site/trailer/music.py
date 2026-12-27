@@ -14,7 +14,7 @@ from scipy.signal import butter, sosfilt
 SR = 48000
 BEAT = 60 / 140
 STEP = BEAT / 4
-BARS = 18
+BARS = 20
 N = int(SR * (BARS * 4 * BEAT + 0.6))
 rng = np.random.default_rng(303)
 
@@ -80,8 +80,8 @@ RIFF = [
      (0, 1, 0), (12, 0, 1), (24, 1, 1), (22, 0, 0), (12, 1, 0), (10, 0, 1), (6, 1, 1), (5, 0, 0)],
 ]
 # How open the filter is at the beginning of each bar, and how loud the line.
-OPEN = [180, 260, 420, 800, 1500, 1700, 1300, 1700, 2100, 2600, 2300, 3200, 700, 1000, 260, 260, 2600, 1500, 200]
-LOUD = [.42, .5, .62, .75, 1, 1, .9, .9, 1, 1, 1, 1, 0, 0, .0, .0, .95, .6]
+OPEN = [180, 260, 420, 700, 520, 900, 1500, 1700, 1300, 1700, 2100, 2600, 2300, 3200, 700, 1000, 260, 260, 2600, 1500, 200]
+LOUD = [.42, .5, .62, .75, .6, .7, 1, 1, .9, .9, 1, 1, 1, 1, 0, 0, .0, .0, .95, .6]
 
 
 def acid():
@@ -126,7 +126,7 @@ def key(n=1900):
 def typing(mix):
     """A key for every letter that page.html types."""
     words = json.loads((Path(__file__).parent / "trailer.json").read_text())
-    for text, start in ((words["ask"], 0.12), (words["mark"], 14 * 4 * BEAT + 0.1)):
+    for text, start in ((words["ask"], 0.12), (words["mark"], 16 * 4 * BEAT + 0.1)):
         for i, letter in enumerate(text):
             put(mix, key(), (start + (i + 1) / words["speed"]) / STEP, (0.35 if letter == " " else 0.6) * rng.uniform(0.7, 1.1))
 
@@ -140,18 +140,18 @@ def main(out):
         if bar < 2:
             for i in (2, 6, 10, 14):
                 put(hats, H, at + i, 0.35)
-        elif bar < 4:
-            if bar == 2:
+        elif bar < 6:
+            if bar < 5:
                 for i in (0, 4, 8, 12):
                     put(drums, K, at + i, 0.8)
             else:  # The roll before the drop, and a beat of nothing.
                 for i in (0, 2, 4, 6):
                     put(drums, K, at + i, 0.8)
-                for i in np.arange(4, 12, 0.5 if bar == 3 else 1):
+                for i in np.arange(4, 12, 0.5):
                     put(drums, G, at + i, 0.15 + 0.5 * (i - 4) / 8)
-            for i in range(0, 16 if bar == 2 else 12, 2):
+            for i in range(0, 16 if bar < 5 else 12, 2):
                 put(hats, H, at + i, 0.5)
-        elif bar < 12 or bar == 16:
+        elif bar < 14 or bar == 18:
             kicks, snares, ghosts = broken[bar % 2]
             for i in kicks:
                 put(drums, K, at + i)
@@ -161,29 +161,29 @@ def main(out):
                 put(drums, G, at + i, 0.28)
             for i in range(16):
                 put(hats, H, at + i, 0.75 if i % 4 == 2 else 0.38)
-            for i in (2, 10) if bar < 10 else (2, 6, 10, 14):
+            for i in (2, 10) if bar < 12 else (2, 6, 10, 14):
                 put(hats, O, at + i, 0.55)
-            if bar in (9, 11):
+            if bar in (11, 13):
                 for i in (12, 13, 14, 14.5, 15, 15.5):
                     put(drums, G, at + i, 0.7)
-        elif bar < 14:  # Four words, each on a blow.
+        elif bar < 16:  # Four words, each on a blow.
             for i in (0, 8):
                 put(drums, K, at + i, 1.1)
                 put(drums, S, at + i, 0.8)
                 put(extra, C, at + i, 0.35)
                 n = int(SR * 0.75)
                 put(sub, np.tanh(np.sin(2 * np.pi * 41.2 * np.arange(n) / SR) * 2.2) * env(n, 0.3), at + i, 0.7)
-        elif bar == 15:
+        elif bar == 17:
             for i in (12, 13, 14, 14.5, 15, 15.5):
                 put(drums, G, at + i, 0.35 + 0.08 * (i - 12))
-    for bar, gain in ((4, 1), (8, .7), (10, .8), (16, 1.1)):
+    for bar, gain in ((2, .5), (6, 1), (10, .7), (12, .8), (18, 1.1)):
         put(extra, C, bar * 16, gain)
-    for bar in (4, 5, 6, 7, 8, 9, 10, 11, 16):
+    for bar in (6, 7, 8, 9, 10, 11, 12, 13, 18):
         n = int(SR * STEP * 3)
         for i in broken[bar % 2][0]:
             put(sub, np.sin(2 * np.pi * 41.2 * np.arange(n) / SR) * env(n, 0.16), bar * 16 + i, 0.5)
     # Noise that rises into the drop and into the end.
-    for start, length in ((3 * 16 - 4, 16), (15 * 16, 16)):
+    for start, length in ((5 * 16 - 4, 16), (17 * 16, 16)):
         n = int(length * STEP * SR)
         rise = np.linspace(0, 1, n)
         put(extra, filt(rng.standard_normal(n), "band", [1500, 9000]) * rise ** 2.5 * 0.5, start)
@@ -200,10 +200,10 @@ def main(out):
     for k in range(1, 5):
         echo[d * k:] += filt(line, "band", [500, 4500])[: N - d * k] * 0.33 ** k
     tail = np.ones(N)
-    a, b = int(17 * 16 * STEP * SR), N
+    a, b = int(19 * 16 * STEP * SR), N
     tail[a:b] = np.linspace(1, 0, b - a) ** 1.6
     if "--levels" in sys.argv:
-        a, b = int(6 * 16 * STEP * SR), int(8 * 16 * STEP * SR)
+        a, b = int(8 * 16 * STEP * SR), int(10 * 16 * STEP * SR)
         for name, part in (("drums", drums * 0.62), ("hats", hats * 0.3), ("bass", sub * 0.5), ("acid", line * 1.25 * pump)):
             print(name, round(20 * np.log10(np.sqrt((part[a:b] ** 2).mean()) + 1e-9), 1), "dB")
     mid = drums * 0.62 + hats * 0.3 + sub * 0.5 + extra * 0.45 + line * 1.25 * pump + keys * 0.5
