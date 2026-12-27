@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cut/Storm: a free video editor for AI agents and their humans</title>
+<meta name="description" content="Tell Claude Code, Codex, Cursor or another agent what to cut. Cut/Storm does it on your own computer, and you correct it by hand in the same project. Free, open source, no account.">
+<link rel="canonical" href="{{BASE}}/">
+<!-- For agents: the instructions in Markdown, and the index of skills. -->
+<link rel="alternate" type="text/markdown" href="{{BASE}}/SKILL.md" title="How an agent uses Cut/Storm">
+<link rel="agent-skills" type="application/json" href="{{BASE}}/.well-known/agent-skills/index.json">
+<link rel="alternate" type="text/plain" href="{{BASE}}/llms.txt" title="llms.txt">
+<link rel="icon" href="media/icon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="media/icon-180.png">
+<meta name="theme-color" content="#d9f224">
+<meta property="og:type" content="website"><meta property="og:url" content="{{BASE}}/"><meta property="og:site_name" content="Cut/Storm">
+<meta property="og:title" content="A video editor for agents and their humans">
+<meta property="og:description" content="You say what to cut. Your agent cuts it on your computer. You take the mouse when you want to. Free and open source.">
+<meta property="og:image" content="{{BASE}}/media/share.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:video" content="{{BASE}}/media/trailer.mp4"><meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="media/anton.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+{"@context": "https://schema.org", "@graph": [
+  {"@type": "SoftwareApplication", "@id": "{{BASE}}/#app", "name": "Cut/Storm", "alternateName": ["CutStorm", "cutstorm"], "url": "{{BASE}}/",
+   "description": "Free, open-source video editor that AI agents drive over a local HTTP API and people use in the browser. It imports links and files, finds cuts, transcribes with Whisper, adds captions and exports MP4 and GIF on the user's own computer.",
+   "applicationCategory": "MultimediaApplication", "applicationSubCategory": "Video editor", "operatingSystem": "macOS, Linux, Windows",
+   "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+   "downloadUrl": "https://github.com/vorniches/cutstorm", "sameAs": ["https://github.com/vorniches/cutstorm"], "screenshot": "{{BASE}}/media/editor.webp"},
+  {"@type": "SoftwareSourceCode", "name": "Cut/Storm", "codeRepository": "https://github.com/vorniches/cutstorm", "programmingLanguage": ["Python", "TypeScript"], "license": "https://opensource.org/license/mit", "targetProduct": {"@id": "{{BASE}}/#app"}},
+  {"@type": "VideoObject", "name": "Cut/Storm trailer", "description": "Somebody asks for the part where a guy wears a train as a hat. An agent finds it, cuts it and captions it, and then the human takes the mouse.", "thumbnailUrl": "{{BASE}}/media/trailer.jpg", "contentUrl": "{{BASE}}/media/trailer.mp4", "uploadDate": "{{DATE}}", "duration": "PT31S"}
+]}
+</script>
+</head>
+<body>
+<a class="skip" href="#ask">Skip to the content</a>
+
+<header id="top" class="hero" data-clip>
+  <div class="bar">
+    <img src="media/logo-light.png" alt="Cut/Storm" width="240" height="40">
+    <nav aria-label="Elsewhere"><a href="agents/">API guide</a><a href="https://github.com/vorniches/cutstorm">GitHub</a></nav>
+  </div>
+  <h1>A video editor for agents and their humans</h1>
+  <div class="pitch">
+    <p>You say what to cut. Your agent cuts it, on your computer. When you would have done it differently, you open the same project and do it differently. Free and open source.</p>
+    <div class="give">
+      <label for="message">Give this to your agent</label>
+      <div class="message"><p id="message">Read {{BASE}}/SKILL.md and set up Cut/Storm on my computer. Then ask me for a video.</p>
+      <button type="button" data-copy="message">Copy</button></div>
+      <p class="you-agent">Are you the agent? Start with <a href="SKILL.md">SKILL.md</a>.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="trailer" aria-label="Trailer">
+  <video controls playsinline preload="none" poster="media/trailer.jpg" width="1920" height="1080" id="trailer"><source src="media/trailer.mp4" type="video/mp4"></video>
+  <p>The trailer was cut in Cut/Storm by an agent, through the same API. The <a href="https://github.com/vorniches/cutstorm/tree/master/site/trailer">script that did it</a> is in the repository.</p>
+</section>
+
+<section id="ask" data-clip>
+  <h2>Ask the way you would ask a person</h2>
+  <p class="lead">It all came from one 52-second video. The agent read the words, found where the shots change, and wrote the cut.</p>
+  <div class="cases">
+    <figure class="first"><figcaption><q>Cut out the part where a guy wears a train as a hat.</q></figcaption>
+      <video muted loop playsinline preload="none" poster="media/hat.jpg" width="608" height="1080" data-loop><source src="media/hat.mp4" type="video/mp4"></video></figure>
+    <figure><figcaption><q>Now the one where somebody puts the train down.</q></figcaption>
+      <video muted loop playsinline preload="none" poster="media/off.jpg" width="608" height="1080" data-loop><source src="media/off.mp4" type="video/mp4"></video></figure>
+    <figure><figcaption><q>The first one again, with quieter captions.</q></figcaption>
+      <video muted loop playsinline preload="none" poster="media/quiet.jpg" width="608" height="1080" data-loop><source src="media/quiet.mp4" type="video/mp4"></video></figure>
+  </div>
+</section>
+
+<section id="yours" data-clip>
+  <h2>Then take the mouse</h2>
+  <p class="lead">Your agent leaves you a project, not just a file. Every cut, caption and sound is still there to move. Change something, and the agent works on from your version.</p>
+  <div class="editor">
+    <img src="media/editor.webp" alt="The editor in a browser: videos on the left, a vertical clip with captions in the middle, caption styles on the right, and a timeline with frames and three sound tracks" width="1600" height="900" loading="lazy">
+    <img class="phone" src="media/phone.webp" alt="The same project on a phone" width="390" height="844" loading="lazy">
+  </div>
+  <p class="note">Scan a code, and the editor is on your phone. The computer still does the work.</p>
+</section>
+
+<section id="does" data-clip>
+  <h2>What it can do</h2>
+  <dl class="does">
+    <div><dt>Take a video in</dt><dd>Files, or links from YouTube, TikTok, X, Vimeo and whatever else yt-dlp knows. From a long video, only the part you need.</dd></div>
+    <div><dt>Read it</dt><dd>Every word with its time, from Whisper on your computer, in 99 languages. Every change of shot, to the frame.</dd></div>
+    <div><dt>Cut it</dt><dd>One long video into many short ones, or many into one. Pauses out. Vertical, square or wide, with the frame where you want it.</dd></div>
+    <div><dt>Say it</dt><dd>Captions word by word, by phrase or as karaoke. What you see in the editor is what is exported.</dd></div>
+    <div><dt>Dress it</dt><dd>Music that steps back under a voice. Pictures and sound effects pinned to words. HTML pages drawn as animated clips.</dd></div>
+    <div><dt>Send it out</dt><dd>MP4 or GIF, one or all at once, at the loudness YouTube plays at.</dd></div>
+  </dl>
+  <p class="lead">It does not generate footage, and it does not decide what is worth cutting. That part is for the two of you.</p>
+</section>
+
+<section id="start" class="start" data-clip>
+  <h2>Start</h2>
+  <div class="ways">
+    <div><h3>With your agent</h3>
+      <p>Send it the message from the top of this page, or add the skill yourself:</p>
+      <div class="code"><pre><code id="skill">npx skills add vorniches/cutstorm</code></pre><button type="button" data-copy="skill">Copy</button></div>
+      <p>Works with Claude Code, Codex, Cursor and any other agent that can run a command on your computer.</p></div>
+    <div><h3>By hand</h3>
+      <p>With <a href="https://docs.docker.com/get-docker/">Docker</a> installed:</p>
+      <div class="code"><pre><code id="docker">git clone https://github.com/vorniches/cutstorm.git
+cd cutstorm
+docker compose up --build</code></pre><button type="button" data-copy="docker">Copy</button></div>
+      <p>Then open <code>localhost:8000</code>. It also <a href="https://github.com/vorniches/cutstorm#without-docker">runs without Docker</a>.</p></div>
+  </div>
+</section>
+
+<section id="questions" data-clip>
+  <h2>Questions</h2>
+  <div class="faq">
+    <h3>Can Claude Code or Codex edit video?</h3>
+    <p>Yes, with a tool that does the cutting. Cut/Storm gives an agent an HTTP API on your computer: take in a link or a file, read the words and the shots, set the clips, export. The agent decides, Cut/Storm cuts.</p>
+    <h3>How is it different from letting the agent write ffmpeg commands?</h3>
+    <p>For one trim, ffmpeg is enough. Here the result stays a project that you can open, see and change by hand. Captions, fonts, frame-exact cuts, music under a voice and an export queue are there already.</p>
+    <h3>Does my video leave the computer?</h3>
+    <p>Not to Cut/Storm: there is no cloud, no account and no telemetry. Transcribing and rendering happen on your machine. Your agent is a program of its own. What it reads, such as the transcript or single frames, goes to the model it uses.</p>
+    <h3>What does it cost?</h3>
+    <p>Nothing. The license is MIT, and it needs no API key. You pay only for your agent, if it costs something.</p>
+    <h3>Is there a watermark?</h3>
+    <p>A small one, on by default. Turn it off in Settings. Only a human can do that, the API refuses.</p>
+    <h3>What does it run on?</h3>
+    <p>macOS, Linux and Windows, wherever Docker runs. A graphics card is not needed. An Nvidia card makes transcribing faster.</p>
+  </div>
+</section>
+</main>
+
+<footer><img src="media/logo-dark.png" alt="Cut/Storm" width="240" height="40"><p><a href="https://github.com/vorniches/cutstorm">GitHub</a> <a href="agents/">API guide</a> <a href="SKILL.md">SKILL.md</a> <a href="llms.txt">llms.txt</a></p></footer>
+
+<nav class="strip" aria-label="On this page">
+  <a href="#top" style="--at: 4%">Top</a><a href="#ask" style="--at: 26%">Ask</a><a href="#yours" style="--at: 44%">Take the mouse</a><a href="#does" style="--at: 62%">What it can do</a><a href="#start" style="--at: 78%">Start</a><a href="#questions" style="--at: 96%">Questions</a>
+  <i id="playhead"></i>
+</nav>
+<script src="page.js"></script>
+</body>
+</html>

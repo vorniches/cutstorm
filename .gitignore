@@ -47,3 +47,6 @@ data/projects/
 # Projects, paired phones and settings.
 data/projects/
 data/*.json
+
+# The videos of the website.
+!site/media/*.mp4
