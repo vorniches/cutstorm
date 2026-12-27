@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cut/Storm: make videos with your AI agent, from the script to the export</title>
-<meta name="description" content="Claude Code, Codex, Cursor or another agent drafts the video from your script, draws scenes, cuts, captions and mixes it. You record your voice and change anything by hand in the same project. Free, open source, on your computer.">
+<title>Cut/Storm: make videos with your AI agent, from the idea to the export</title>
+<meta name="description" content="Claude Code, Codex, Cursor or another agent draws scenes, builds the timeline, cuts, captions, mixes and exports your video. You change anything by hand in the same project. Free, open source, on your computer.">
 <link rel="canonical" href="{{BASE}}/">
 <!-- For agents: the instructions in Markdown, and the index of skills. -->
 <link rel="alternate" type="text/markdown" href="{{BASE}}/SKILL.md" title="How an agent uses Cut/Storm">
@@ -14,7 +14,7 @@
 <meta name="theme-color" content="#d9f224">
 <meta property="og:type" content="website"><meta property="og:url" content="{{BASE}}/"><meta property="og:site_name" content="Cut/Storm">
 <meta property="og:title" content="A video editor for agents and their humans">
-<meta property="og:description" content="From a script to a finished video. Your agent drafts, draws, cuts and mixes. You read it out and take the mouse when you want to. Free and open source.">
+<meta property="og:description" content="From an idea to a finished video. Your agent draws, cuts, captions and mixes. You take the mouse when you want to. Free and open source.">
 <meta property="og:image" content="{{BASE}}/media/share.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
 <meta property="og:video" content="{{BASE}}/media/trailer.mp4"><meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="media/anton.woff2" as="font" type="font/woff2" crossorigin>
@@ -22,13 +22,13 @@
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@graph": [
   {"@type": "SoftwareApplication", "@id": "{{BASE}}/#app", "name": "Cut/Storm", "alternateName": ["CutStorm", "cutstorm"], "url": "{{BASE}}/",
-   "description": "Free, open-source video editor that AI agents drive over a local HTTP API and people use in the browser, on the same project. It takes a video from the script to the export: a draft before anything is recorded, animated scenes written as HTML, takes matched by their words, pictures, sounds and camera moves pinned to words, cutting, captions, music and MP4 or GIF, all on the user's own computer.",
-   "featureList": ["Video drafts from a script", "Animated scenes from HTML", "Takes matched to the script by their words", "Pictures, sound effects and camera moves pinned to words", "Cutting by transcript and by shot changes", "Captions with Whisper in 99 languages", "Import from links and files", "Voice cleaning, music ducking and loudness", "MP4 and GIF export in vertical, square and wide formats"],
+   "description": "Free, open-source video editor that AI agents drive over a local HTTP API and people use in the browser, on the same project. It takes a video from the idea to the export: a rough version to watch, animated scenes written as HTML, footage from links and files, cutting, pictures, sounds and camera moves pinned to words, captions, music and MP4 or GIF, all on the user's own computer.",
+   "featureList": ["Rough drafts of a whole video", "Animated scenes, titles and charts from HTML", "Pictures, sound effects and camera moves pinned to words", "Cutting by transcript and by shot changes", "Captions with Whisper in 99 languages", "Import from links and files", "Sound cleaning, music ducking and loudness", "MP4 and GIF export in vertical, square and wide formats"],
    "applicationCategory": "MultimediaApplication", "applicationSubCategory": "Video editor", "operatingSystem": "macOS, Linux, Windows",
    "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
    "downloadUrl": "https://github.com/vorniches/cutstorm", "sameAs": ["https://github.com/vorniches/cutstorm"], "screenshot": "{{BASE}}/media/editor.webp"},
   {"@type": "SoftwareSourceCode", "name": "Cut/Storm", "codeRepository": "https://github.com/vorniches/cutstorm", "programmingLanguage": ["Python", "TypeScript"], "license": "https://opensource.org/license/mit", "targetProduct": {"@id": "{{BASE}}/#app"}},
-  {"@type": "VideoObject", "name": "Cut/Storm trailer", "description": "Somebody asks for a video about a guy who wears a train as a hat. An agent puts the script on a timeline and sketches it, a human reads it out, the pictures move to the words, and then the human takes the mouse.", "thumbnailUrl": "{{BASE}}/media/trailer.jpg", "contentUrl": "{{BASE}}/media/trailer.mp4", "uploadDate": "{{DATE}}", "duration": "PT34S"}
+  {"@type": "VideoObject", "name": "Cut/Storm trailer", "description": "Somebody asks for the part where a guy wears a train as a hat. An agent finds it, cuts it and captions it, and then the human takes the mouse.", "thumbnailUrl": "{{BASE}}/media/trailer.jpg", "contentUrl": "{{BASE}}/media/trailer.mp4", "uploadDate": "{{DATE}}", "duration": "PT31S"}
 ]}
 </script>
 </head>
@@ -42,7 +42,7 @@
   </div>
   <h1>A video editor for agents and their humans</h1>
   <div class="pitch">
-    <p>Start with a script, a recording or a link. Your agent drafts, draws, cuts and mixes the video on your computer. You read it out, and change anything by hand in the same project. Free and open source.</p>
+    <p>Start with an idea, a file or a link. Your agent draws the scenes, builds the timeline, cuts, captions, mixes and exports. You can change anything by hand in the same project. Free, open source, on your computer.</p>
     <div class="give">
       <label for="message">Give this to your agent</label>
       <div class="message"><p id="message">Read {{BASE}}/SKILL.md and set up Cut/Storm on my computer. Then ask me what we are making.</p>
@@ -61,14 +61,14 @@
 <section id="ask" data-clip>
   <div class="say">
     <h2>Ask the way you would ask a person</h2>
-    <p class="lead">One line of a script, from the first sketch to the finished scene. The voice came after the sketch, and the pictures went to its words by themselves.</p>
+    <p class="lead">The first one an agent drew from nothing. The other two it found in a finished video, by the words and the changes of shot.</p>
   </div>
   <div class="cases">
-    <figure class="first"><figcaption><q>Here is my script. Sketch it, I will read it out later.</q></figcaption>
+    <figure class="first"><figcaption><q>Draw me a guy who wears a train as a hat.</q></figcaption>
       <video muted loop playsinline preload="none" poster="media/sketch.jpg" width="608" height="1080" data-loop><source src="media/sketch.mp4" type="video/mp4"></video></figure>
-    <figure><figcaption><q>My voice is in. Now the real scene, and go closer on the train.</q></figcaption>
-      <video muted loop playsinline preload="none" poster="media/finished.jpg" width="608" height="1080" data-loop><source src="media/finished.mp4" type="video/mp4"></video></figure>
-    <figure><figcaption><q>Cut a short one out of the end.</q></figcaption>
+    <figure><figcaption><q>Now cut that moment out of the finished video.</q></figcaption>
+      <video muted loop playsinline preload="none" poster="media/hat.jpg" width="608" height="1080" data-loop><source src="media/hat.mp4" type="video/mp4"></video></figure>
+    <figure><figcaption><q>And the one where somebody puts the train down.</q></figcaption>
       <video muted loop playsinline preload="none" poster="media/off.jpg" width="608" height="1080" data-loop><source src="media/off.mp4" type="video/mp4"></video></figure>
   </div>
 </section>
@@ -88,16 +88,17 @@
 <section id="does" data-clip>
   <h2>What it can do</h2>
   <dl class="does">
-    <div><dt>Draft it</dt><dd>Before anything is filmed, the script stands on the timeline, word by word. You can watch the video before it exists. <q>Here are my twelve lines. Make a draft that I can watch.</q></dd></div>
-    <div><dt>Draw it</dt><dd>Titles, charts, maps and whole animated scenes. The agent writes them as HTML, Cut/Storm draws them frame by frame, and their settings are buttons and sliders in the editor. <q>Draw a chart of these numbers that grows while I talk.</q></dd></div>
-    <div><dt>Record it</dt><dd>Read a line as often as you like, all in one file. Every reading is found by its words, and what was pinned to a word goes to the same word in the new one. <q>Find every reading of the opening and let me choose.</q></dd></div>
-    <div><dt>Direct it</dt><dd>Pictures, sound effects and moves of the camera, each on the word it belongs to. <q>Go in slowly, and land the thud on “armor”.</q></dd></div>
+    <div><dt>Draw it</dt><dd>Animated scenes, titles, charts and maps. The agent writes them as web pages, Cut/Storm draws them frame by frame, and their settings are buttons and sliders in the editor. <q>Turn this table into a chart that grows, in our colors.</q></dd></div>
+    <div><dt>Build it</dt><dd>Scenes, footage, pictures and text on one timeline. A rough version of the whole video comes first, and the final parts take their places one by one. <q>Here are my notes. Make a rough version of the whole thing.</q></dd></div>
+    <div><dt>Take a video in</dt><dd>Files, or links from YouTube, TikTok, X, Vimeo and whatever else yt-dlp knows. From a long video, only the part you need. <q>Take minutes 12 to 15 of this link.</q></dd></div>
     <div><dt>Cut it</dt><dd>Every word and every change of shot has its time. One long video into many short ones, or many into one. Pauses out. <q>Make five shorts out of this hour.</q></dd></div>
+    <div><dt>Direct it</dt><dd>Zooms, pictures over the video and sound effects, each on the word or the frame it belongs to. <q>Go in slowly, and put a thud where the train lands.</q></dd></div>
     <div><dt>Caption it</dt><dd>By word, by phrase or as karaoke, in 99 languages, from Whisper on your computer. What you see in the editor is what is exported. <q>Big yellow captions, three words at a time.</q></dd></div>
-    <div><dt>Mix it</dt><dd>A separate microphone put in time with the camera, a cleaner voice, music that steps back when somebody speaks. <q>Put this track under it, and keep it out of my way.</q></dd></div>
+    <div><dt>Mix it</dt><dd>Music that steps back when somebody speaks, noise taken out, everything at one loudness. <q>Put this track under it, and keep it quiet while people talk.</q></dd></div>
+    <div><dt>Change it</dt><dd>It stays a project. One part can be replaced, and the rest stays where you left it. <q>Swap the second scene for this one, and make the end shorter.</q></dd></div>
     <div><dt>Send it out</dt><dd>MP4 or GIF, vertical, square or wide, one or all at once, at the loudness YouTube plays at. <q>The long one for YouTube, and its end as a vertical short.</q></dd></div>
   </dl>
-  <p class="lead">The story, the words and the code of the scenes come from you and your agent. Cut/Storm does not make them up. It puts them together, and keeps them together when something changes.</p>
+  <p class="lead">The ideas come from you and your agent. Cut/Storm does not generate footage. It draws the scenes that your agent writes, and puts everything together.</p>
 </section>
 
 <section id="start" class="start" data-clip>
@@ -120,11 +121,11 @@ docker compose up --build</code></pre><button type="button" data-copy="docker">C
   <h2>Questions</h2>
   <div class="faq">
     <h3>Can Claude Code or Codex make a whole video?</h3>
-    <p>Yes, with a tool that puts it together. The agent writes the script with you and the code of the scenes. Through an HTTP API on your computer, Cut/Storm turns them into a timeline, draws the scenes, finds your readings, adds sound and captions, and exports.</p>
+    <p>Yes, with a tool that puts it together. The agent plans the video with you and writes the scenes as web pages. Through an HTTP API on your computer, Cut/Storm draws them, puts them on a timeline with your footage, adds sound and captions, and exports.</p>
     <h3>Do I need footage to begin?</h3>
-    <p>No. A script is enough for a draft with pictures and captions. Your voice, your camera or a finished scene can take the place of any part later. If you do have footage, begin with the cut.</p>
+    <p>No. Your agent can draw animated scenes, titles and charts. If you do have footage, give it a file or a link, and mix the two as you like.</p>
     <h3>How is it different from letting the agent write ffmpeg commands?</h3>
-    <p>For one trim, ffmpeg is enough. Here the result stays a project that you can open, see and change by hand. Captions, fonts, frame-exact cuts, music under a voice and an export queue are there already.</p>
+    <p>For one trim, ffmpeg is enough. Here the result stays a project that you can open, see and change by hand. Captions, fonts, frame-exact cuts, music and an export queue are there already.</p>
     <h3>Does my video leave the computer?</h3>
     <p>Not to Cut/Storm: there is no cloud, no account and no telemetry. Transcribing and rendering happen on your machine. Your agent is a program of its own. What it reads, such as the transcript or single frames, goes to the model it uses.</p>
     <h3>What does it cost?</h3>
