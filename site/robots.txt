@@ -1,0 +1,5 @@
+# Everybody is welcome, the crawlers of search engines and of AI assistants too.
+User-agent: *
+Allow: /
+
+Sitemap: {{BASE}}/sitemap.xml

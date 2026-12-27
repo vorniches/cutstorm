@@ -1,0 +1,51 @@
+name: Site
+
+on:
+  push:
+    branches: [master]
+    paths: [site/**, skills/**, docs/agents.md, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the sitemap tells when a page was last changed
+      - uses: actions/configure-pages@v5
+        id: pages
+      - run: pip install markdown==3.7 && python site/build.py "${{ steps.pages.outputs.base_url }}"
+      # Packed by hand, because actions/upload-pages-artifact leaves out .well-known.
+      - run: tar --dereference --hard-dereference -cf "$RUNNER_TEMP/artifact.tar" -C site/dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+      - uses: actions/deploy-pages@v4
+        id: deploy
+      # Bing, and the assistants that search with it, hear about the change at once.
+      - name: Tell IndexNow
+        continue-on-error: true
+        run: |
+          python - "${{ steps.pages.outputs.base_url }}" <<'PY'
+          import json, pathlib, sys, urllib.request
+          from urllib.parse import urlsplit
+          base = sys.argv[1].rstrip("/")
+          key = next(p.stem for p in pathlib.Path("site/dist").glob("*.txt") if len(p.stem) == 32)
+          body = {"host": urlsplit(base).netloc, "key": key, "keyLocation": f"{base}/{key}.txt", "urlList": [f"{base}/", f"{base}/agents/"]}
+          r = urllib.request.Request("https://api.indexnow.org/indexnow", json.dumps(body).encode(), {"Content-Type": "application/json"})
+          print(urllib.request.urlopen(r).status)
+          PY

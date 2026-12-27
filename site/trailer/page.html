@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: Anton; src: url(ANTON); }
+  @font-face { font-family: UI; font-weight: 100 900; font-stretch: 75% 100%; src: url(ROBOTO); }
+  * { box-sizing: border-box; margin: 0; }
+  html { font-size: calc(100vw / 1920); }
+  body { width: 100vw; height: 100vh; overflow: hidden; color: #f6f4ef; font: 500 40rem/1.3 UI; }
+  body.solid { background: #121214; }
+  #root { position: absolute; inset: 0; }
+  .big { font: 400 200rem/1.08 Anton; letter-spacing: -0.005em; }
+  .lime { color: #d9f224; }
+  .abs { position: absolute; }
+</style>
+<div id="root"></div>
+<script>
+const DATA = /*DATA*/null;
+const BEAT = 60 / 140, BAR = BEAT * 4;
+const root = document.getElementById("root");
+const clamp = (x) => Math.max(0, Math.min(1, x));
+const out = (x) => 1 - (1 - clamp(x)) ** 4;
+const inOut = (x) => { x = clamp(x); return x < 0.5 ? 8 * x ** 4 : 1 - 8 * (1 - x) ** 4; };
+const rem = (n) => `${n}rem`;
+/** What is left of a blow `at` a moment. */
+const hit = (t, at, decay = 0.12) => (t < at ? 0 : Math.exp(-(t - at) / decay));
+const add = (html) => { root.insertAdjacentHTML("beforeend", html); return root.lastElementChild; };
+const typed = (text, t, from) => text.slice(0, Math.max(0, Math.floor((t - from) * DATA.speed)));
+const caret = (t, busy, size) => `<i style="display:inline-block;width:${size * 0.5}rem;height:${size * 0.92}rem;margin-left:${size * 0.08}rem;vertical-align:-0.12em;background:#d9f224;opacity:${busy || t % (BEAT * 2) < BEAT ? 1 : 0}"></i>`;
+
+const scenes = {
+  /** Somebody asks for something odd. */
+  ask: { bars: 2, alpha: true, make() {
+    add(`<div class="abs" style="inset:0;background:linear-gradient(90deg,rgba(12,12,14,.86),rgba(12,12,14,.62) 60%,rgba(12,12,14,.25))"></div>`);
+    const e = add(`<div class="abs" style="left:130rem;right:110rem;top:50%;transform-origin:0 50%;font:600 122rem/1.16 UI;font-stretch:88%;letter-spacing:-0.02em"></div>`);
+    return (t) => {
+      const text = typed(DATA.ask, t, 0.12);
+      e.style.transform = `translateY(-50%) scale(${1 + t * 0.012})`;
+      e.innerHTML = `<span class="lime">&gt; </span>${text.replace("\n", "<br>")}${caret(t, text.length < DATA.ask.length, 122)}`;
+    };
+  } },
+  /** The agent finds the place: the whole video, its cuts, and the part that stays. */
+  work: { bars: 2, make() {
+    const W = 1760, H = 260, n = DATA.tiles.length, total = DATA.duration;
+    const strip = add(`<div class="abs" style="left:80rem;top:250rem;width:${W}rem;height:${H}rem"></div>`);
+    const x = (s) => (s / total) * W;
+    strip.innerHTML = DATA.tiles.map((src, i) => { const s = ((i + 0.5) / n) * total; const on = s > DATA.part[0] && s < DATA.part[1];
+      return `<img src="${src}" data-on="${on ? 1 : 0}" style="position:absolute;left:${(i * W) / n}rem;width:${W / n + 0.5}rem;height:${H}rem;object-fit:cover">`; }).join("")
+      + DATA.cuts.map((c) => `<b class="cut" style="position:absolute;left:${x(c)}rem;top:-26rem;width:5rem;height:${H + 52}rem;background:#d9f224"></b><span class="num" style="position:absolute;left:${x(c)}rem;top:-74rem;font:600 27rem UI;color:#d9f224;transform:translateX(-50%)">${c.toFixed(1)}</span>`).join("")
+      + `<b class="box" style="position:absolute;top:-10rem;height:${H + 20}rem;border:10rem solid #d9f224;border-radius:8rem"></b><b class="head" style="position:absolute;top:-60rem;width:6rem;height:${H + 120}rem;background:#fff"></b>`;
+    const log = add(`<div class="abs" style="left:80rem;top:690rem;font:500 46rem/1.62 UI;white-space:pre"></div>`);
+    const [cuts, nums, tiles] = [".cut", ".num", "img"].map((q) => [...strip.querySelectorAll(q)]);
+    const box = strip.querySelector(".box"), head = strip.querySelector(".head");
+    const sweep = BAR;
+    return (t) => {
+      const p = clamp(t / sweep);
+      head.style.left = rem(p * W); head.style.opacity = p < 1 ? 1 : 0;
+      cuts.forEach((c, i) => { const at = (DATA.cuts[i] / total) * sweep; const k = out((t - at) / 0.16); c.style.transform = `scaleY(${k})`; nums[i].style.opacity = t > at ? 1 : 0; });
+      const chosen = t >= BAR;
+      const k = out((t - BAR) / 0.25);
+      const go = inOut((t - BAR * 1.72) / (BAR * 0.26));
+      tiles.forEach((i) => { const on = i.dataset.on === "1"; i.style.filter = chosen && !on ? `brightness(${1 - 0.8 * k}) saturate(${1 - k})` : `brightness(${0.75 + 0.25 * p + (on ? 0.9 * hit(t, BAR, 0.1) : 0)})`; });
+      const [a, b] = DATA.part.map(x);
+      box.style.opacity = chosen ? 1 : 0; box.style.left = rem(a - 10 - 160 * (1 - k)); box.style.width = rem(b - a + 20 + 320 * (1 - k));
+      // Into the part that stays.
+      const zoom = 1 + go * 7;
+      strip.style.transformOrigin = `${(a + b) / 2}rem ${H / 2}rem`;
+      strip.style.transform = `translate(${(960 - 80 - (a + b) / 2) * go}rem, ${(540 - 250 - H / 2) * go}rem) scale(${zoom})`;
+      log.style.opacity = 1 - go * 1.6;
+      log.innerHTML = DATA.log.map(([at, what, answer]) => { const s = at * BEAT; if (t < s) return ""; const q = clamp((t - s) / 0.18);
+        return `<div><span style="color:#92929b">${what.slice(0, Math.ceil(what.length * q))}</span>${t > s + 0.3 ? `<span class="lime">   ${answer}</span>` : ""}</div>`; }).join("");
+    };
+  } },
+  /** Behind the finished video, which lies over the middle. */
+  drop: { bars: 2, make() {
+    const words = [[0, "Found.", 0], [2, "Cut.", 1], [4, "Captioned.", 0], [6, "Done.", 1]].map(([at, w, right]) => [at * BEAT, add(`<div class="abs big" style="top:${right ? 600 : 220}rem;${right ? "left:1320rem" : "right:1320rem"};font-size:${w.length > 7 ? 122 : 190}rem">${w}</div>`), right]);
+    const flash = add(`<div class="abs" style="inset:0;background:#d9f224"></div>`);
+    return (t) => {
+      flash.style.opacity = hit(t, 0, 0.09) * 0.95;
+      for (const [at, e, right] of words) { const k = out((t - at) / 0.2); e.style.opacity = t < at || t >= at + BEAT * 4 ? 0 : 1; e.style.transform = `translateX(${(right ? 1 : -1) * 260 * (1 - k)}rem)`; e.style.color = t - at < BEAT * 2 ? "#d9f224" : "#62626c"; }
+    };
+  } },
+  /** Lies over the film of the editor. */
+  yours: { bars: 3, alpha: true, make() {
+    const lines = [["Then you take the mouse.", "left:0;bottom:90rem;padding-left:80rem"], ["Change<br>the look.", "left:640rem;top:380rem;padding-left:44rem"], ["Move the cut.", "left:0;top:90rem;padding-left:80rem"]].map(([w, where], i) =>
+      [i * BAR, add(`<div class="abs big" style="padding:14rem 44rem 18rem;font-size:118rem;background:#d9f224;color:#121214;${where}">${w}</div>`)]);
+    return (t) => { for (const [at, e] of lines) { const k = out((t - at) / 0.22), left = out((t - at - BAR + 0.12) / 0.12); e.style.display = t >= at && t < at + BAR ? "" : "none"; e.style.clipPath = `inset(0 ${(1 - k) * 100}% 0 ${left * 100}%)`; } };
+  } },
+  /** Beside the phone. */
+  phone: { bars: 1, make() {
+    const e = add(`<div class="abs big" style="left:130rem;top:50%;font-size:220rem">Or from<br><span class="lime">the sofa.</span></div>`);
+    return (t) => { e.style.transform = `translate(${-300 * (1 - out(t / 0.24))}rem, -50%)`; };
+  } },
+  /** Under the other videos. */
+  others: { bars: 2, make() {
+    const e = add(`<div class="abs big" style="left:80rem;bottom:70rem;font-size:128rem">All of these went through it.</div>`);
+    return (t) => { e.style.clipPath = `inset(-20% ${(1 - out((t - BEAT * 4) / 0.24)) * 100}% -20% 0)`; };
+  } },
+  /** Four blows. */
+  no: { bars: 2, make() {
+    const words = ["No account.", "No cloud.", "No API key.", "Your computer."];
+    const e = add(`<div class="abs big" style="inset:0;display:grid;place-items:center;text-align:center;font-size:390rem;white-space:nowrap"></div>`);
+    return (t) => { const i = Math.min(3, Math.floor(t / (BEAT * 2) + 1e-6)); const s = t - i * BEAT * 2; const lime = i === 3;
+      document.body.style.background = lime ? "#d9f224" : "#121214"; e.style.color = lime ? "#121214" : "#f6f4ef"; e.textContent = words[i]; e.style.fontSize = rem(i === 3 ? 285 : 370);
+      e.style.transform = `scale(${1 + 0.35 * Math.exp(-s / 0.05) + s * 0.03})`; };
+  } },
+  /** One thing the agent cannot do. */
+  mark: { bars: 2, make() {
+    const e = add(`<div class="abs" style="left:130rem;right:110rem;top:360rem;font:600 122rem/1.2 UI;font-stretch:88%;letter-spacing:-0.02em"></div>`);
+    return (t) => { const text = typed(DATA.mark, t, 0.1); const answer = t > BEAT * 4;
+      e.innerHTML = `<div><span class="lime">&gt; </span>${text}${answer ? "" : caret(t, text.length < DATA.mark.length, 122)}</div>` + (answer ? `<div style="margin-top:44rem;color:#92929b">Can't.${t > BEAT * 5.5 ? " Only you can, by hand." : ""}</div>` : ""); };
+  } },
+  end: { bars: 2, make() {
+    const flash = `<div class="abs" id="f" style="inset:0;background:#d9f224"></div>`;
+    root.innerHTML = `<img class="abs" id="logo" src="${DATA.logo}" style="left:50%;top:300rem;width:1240rem;margin-left:-620rem"><div class="abs" id="say" style="left:0;right:0;top:590rem;text-align:center;font:600 72rem/1.3 UI;font-stretch:90%;letter-spacing:-0.01em">A video editor for agents<br>and their humans</div><div class="abs lime" id="free" style="left:0;right:0;top:850rem;text-align:center;font:600 46rem UI">Free and open source: github.com/vorniches/cutstorm</div>${flash}`;
+    const [logo, say, free, f] = ["logo", "say", "free", "f"].map((i) => document.getElementById(i));
+    return (t) => { f.style.opacity = hit(t, 0, 0.1) * 0.95; logo.style.transform = `scale(${1 + 0.25 * Math.exp(-t / 0.06) + t * 0.008})`; say.style.opacity = out((t - BEAT * 2) / 0.2); free.style.opacity = out((t - BEAT * 4) / 0.2); };
+  } },
+};
+
+let draw;
+window.clip = {
+  settings: [{ id: "scene", type: "choice", label: "Scene", options: Object.keys(scenes), value: "ask" }],
+  alpha: ALPHA,
+  async open(values) {
+    const s = scenes[values.scene];
+    root.innerHTML = "";
+    if (!s.alpha) document.body.className = "solid";
+    draw = s.make();
+    await document.fonts.load("40px Anton"); await document.fonts.load("600 40px UI");
+    await Promise.all([...document.images].map((i) => i.decode()));
+    return { duration: s.bars * BAR + 0.05, fps: 30 };
+  },
+  async draw(t) { draw(t); },
+};
+</script>
+</html>

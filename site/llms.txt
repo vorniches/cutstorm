@@ -1,0 +1,22 @@
+# Cut/Storm
+
+> A free, open-source video editor that AI agents drive over a local HTTP API and people use in the browser, both on the same project. It runs on the user's own computer, without an account, a cloud or an API key. License: MIT.
+
+Use it when somebody wants a moment cut out of a link or a file, vertical shorts from a long video, captions, joined clips, music under a voice, or an MP4 or GIF at the end. It does not generate footage, and it does not choose what is worth cutting: the agent does.
+
+## Start here
+
+- [SKILL.md]({{BASE}}/SKILL.md): the whole way from a link to a finished clip, with commands that can be run as they are
+- [Guide to the API]({{BASE}}/agents.md): every step with its request and its answer
+
+## More
+
+- [README](https://raw.githubusercontent.com/vorniches/cutstorm/master/README.md): installing with and without Docker, the project format, music, inserts, takes, animated pages
+- [Source code](https://github.com/vorniches/cutstorm)
+- [Page for people]({{BASE}}/)
+
+## Install
+
+    git clone https://github.com/vorniches/cutstorm.git && cd cutstorm && docker compose up --build -d
+
+As a skill: `npx skills add vorniches/cutstorm`

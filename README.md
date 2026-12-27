@@ -12,6 +12,10 @@ Self-hosted video editor for shorts: cut one long video into many, join many sma
 </p>
 
 <p align="center">
+  <a href="https://vorniches.github.io/cutstorm/">Website and trailer</a> &nbsp; <a href="skills/cutstorm/SKILL.md">Skill for agents</a> &nbsp; <a href="docs/agents.md">API for agents</a>
+</p>
+
+<p align="center">
   <a href="https://youtu.be/Qyn7CWC3Nvo">▶ Watch a demo of an earlier version</a>
 </p>
 
