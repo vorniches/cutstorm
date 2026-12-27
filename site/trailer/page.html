@@ -106,9 +106,9 @@ const scenes = {
   } },
   /** One thing the agent cannot do. */
   mark: { bars: 2, make() {
-    const e = add(`<div class="abs" style="left:130rem;right:110rem;top:360rem;font:600 122rem/1.2 UI;font-stretch:88%;letter-spacing:-0.02em"></div>`);
+    const e = add(`<div class="abs" style="left:130rem;right:110rem;top:300rem;font:600 122rem/1.2 UI;font-stretch:88%;letter-spacing:-0.02em"></div>`);
     return (t) => { const text = typed(DATA.mark, t, 0.1); const answer = t > BEAT * 4;
-      e.innerHTML = `<div><span class="lime">&gt; </span>${text}${answer ? "" : caret(t, text.length < DATA.mark.length, 122)}</div>` + (answer ? `<div style="margin-top:44rem;color:#92929b">Can't.${t > BEAT * 5.5 ? " Only you can, by hand." : ""}</div>` : ""); };
+      e.innerHTML = `<div><span class="lime">&gt; </span>${text}${answer ? "" : caret(t, text.length < DATA.mark.length, 122)}</div>` + (answer ? `<div style="margin-top:44rem;color:#92929b">Nice try.${t > BEAT * 5.5 ? "<br>That button is for humans." : ""}</div>` : ""); };
   } },
   end: { bars: 2, make() {
     const flash = `<div class="abs" id="f" style="inset:0;background:#d9f224"></div>`;
