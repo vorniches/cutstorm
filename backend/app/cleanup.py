@@ -7,7 +7,7 @@ import logging
 import os
 import time
 
-from . import projects, routes_uploads, storage
+from . import live, projects, routes_uploads, storage
 from .ingest import transcribe_tasks
 from .storage import (
     AUDIO_EXTS,
@@ -127,6 +127,10 @@ def sweep_orphans() -> dict:
         # 24h is plenty of headroom and still cleans up genuinely abandoned
         # files on the next periodic sweep.
         EXTRA_GRACE_SEC = 24 * 3600
+        for f in storage.OUTPUTS_DIR.glob("sound_*.json"):
+            sound_id = f.stem.removeprefix("sound_")
+            if sound_id not in owned_meta and storage.find_extra_audio(sound_id) is None:
+                f.unlink(missing_ok=True)
         now = time.time()
         referenced = referenced_extra_ids()
         for ext in AUDIO_EXTS:
@@ -163,6 +167,7 @@ def sweep_orphans() -> dict:
                 continue
             projects.delete_media(f.stem)
             counts["media"] += 1
+        counts["pages"] = live.sweep_pages(EXTRA_GRACE_SEC)
     except Exception as exc:  # pragma: no cover
         log.warning("orphan_sweep failed: %s", exc)
 

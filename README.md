@@ -26,6 +26,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
 - [x] **Import a video**
     - [x] Drop a file (MP4, MOV, MKV, WebM, AVI, MP3, WAV, M4A, OGG, FLAC, AAC)
     - [x] Paste a URL (YouTube, X/Twitter, Vimeo, TikTok and anything else yt-dlp supports)
+    - [x] Take only a part of a long video from its URL (API)
     - [x] Re-upload same file, skip re-processing (content-hash cache)
     - [x] Re-import same URL, skip re-download
     - [x] Several files at once; editing starts while they upload
@@ -63,10 +64,13 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Drag tiles into order; formats, frame rates and sizes may differ
     - [x] Even out their volume
 - [x] **Edit** the clips
-    - [x] Timeline with frames and sound: split, trim, move, copy, delete
+    - [x] Timeline with frames and sound: split, trim, copy, delete; hold a clip to move it
     - [x] Aspect presets (source, 9:16, 16:9, 1:1, 4:5), with every clip moved, zoomed or shown whole in the frame
     - [x] Custom crop
     - [x] Remove pauses (threshold + padding)
+    - [x] Takes: read a line as often as you like, even in one file, and pick the reading by ear
+    - [x] Sound from a separate microphone, put in time with the camera automatically
+    - [x] Pictures and videos over the clips, and sound effects, pinned to the words they belong to
     - [x] Mix any number of extra audio tracks (voiceover, music, effects), each with its own volume and its own subtitles
     - [x] Loop a clip for the length of an audio track (Coub-style)
 - [x] **Use your phone**
@@ -77,6 +81,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] GIF export with Low / Medium / High quality presets
     - [x] Live progress over WebSocket
     - [x] Hardware H.264 encoding on Apple silicon (native run)
+    - [x] One press on a short exports and saves it, in the format chosen last time
     - [x] Several videos in one go, saved one by one or as a ZIP
     - [x] Exports queue up and render one at a time; a running or waiting one can be cancelled
     - [ ] SRT / VTT sidecar download
@@ -89,9 +94,12 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
     - [x] Also runs without Docker (`scripts/run-native.sh`)
 - [x] **Script it**
     - [x] Create a ready-to-edit project in one API call: video, audio tracks, preset, subtitles
+    - [x] Draw a live HTML page into a clip, words included (API)
+    - [x] Find where the shots of a video change (API)
+    - [x] Change the settings of a live page and see them in the paused video at once
     - [x] Presets for style, placement and canvas (`shorts`: 9:16 karaoke)
 
-Not in scope: AI clip picking, several people in one project at once, AI avatars or dubbing, several layers of video. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
+Not in scope: AI clip picking, several people in one project at once, AI avatars or dubbing, more than one track of clips. For those, use Submagic / OpusClip (the first) or Kdenlive / DaVinci Resolve (the last).
 
 ## Install
 
@@ -143,6 +151,8 @@ If the page does not open on the phone: allow incoming connections for Python (o
 
 ## Projects API
 
+**Agents:** [docs/agents.md](docs/agents.md) goes from a link to a finished clip, one request at a time.
+
 Another program can hand Cut/Storm a finished cut and get a project back that is ready for subtitle review and export. `POST /api/projects` takes a multipart form:
 
 - `video`: the video file;
@@ -162,13 +172,196 @@ Another program can hand Cut/Storm a finished cut and get a project back that is
 
 `tracks` has one entry per uploaded track, in order. `subtitles` names the track the subtitles come from (`"source"` for the video's own audio, `null` for none); they are transcribed from it, or taken as they are from an optional `segments` list (`[{start, end, text, words: [{start, end, text}]}]`). The answer carries `video_id` and `url`; `/?project=<video_id>` opens the project in the editor.
 
-`GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold, no watermark.
+`GET /api/presets` lists the presets. `shorts` is 9:16 with karaoke in chunks of three words, Anton 78 bold.
 
 ### Projects made of clips
 
 `GET /api/projects/<id>` gives the whole project: its sources, and its outputs, each a list of clips (`media_id`, `in_sec`, `out_sec`). Change it and send it back with `PUT /api/projects/<id>` as `{"base_revision": <the revision you read>, "project": {...}}`; if somebody else saved in between, the answer is 409.
 
 `POST /api/projects/<id>/exports` renders the saved project, `{"outputs": [...]}` picks some of its videos. It answers at once; `GET /api/exports?project_id=<id>` tells how far they are, `GET /api/projects/<id>/download?output=<id>` fetches one, and without `output` all of them in a ZIP.
+
+### Live pages
+
+A clip can be an HTML page instead of a recorded file: a talking avatar, a chart that builds up, a title. `POST /api/live` draws it frame by frame into a video without sound: a 1280x720 draft for the editor, and the full 1920x1080 when it is exported.
+
+```json
+{"name": "host", "page": "<!doctype html>...", "values": {"shot": "close"}}
+```
+
+The page is one HTML file that sets `window.clip`:
+
+```js
+window.clip = {
+  // Optional. A setting missing from `values` takes its `value`.
+  settings: [{ id: "shot", type: "choice", label: "Shot", options: ["main", "close"], value: "main" }],
+  // Resolves when fonts and textures are ready. `fps` (30) and `words` may be left out.
+  async open(values) { return { duration: 4.2, fps: 30, words: [{ start: 0, end: 0.4, text: "Hello," }] }; },
+  // Draws the moment `t`. The same `t` always gives the same picture.
+  async draw(t) {},
+  // Optional: the element that holds the whole picture. Without it the page is photographed.
+  canvas: document.querySelector("canvas"),
+  // Optional: what the page does not draw can be seen through.
+  alpha: true,
+};
+```
+
+The page fills its window, whatever the size: 1280x720 for the draft and in the editor, 1920x1080 for the export. In a project it always counts as 1920x1080.
+
+With `alpha: true` the page must leave its background empty. As a clip it lies on the background colour of the video; as an insert it lies on the clips, in the editor and in the export. The media says so in `alpha`. Uploaded videos with transparency, such as ProRes 4444, work the same way. Safari and iPhones need a copy of their own for it, which only a Mac can make: from a server in Docker they see such files without transparency.
+
+It runs without network, without storage and apart from Cut/Storm: images, fonts and data have to be inside the file.
+
+The answer comes at once and has the `id` of the media. The page is drawn in the same queue as the exports; `GET /api/media/<id>` tells how far it is (`status`, `percent`), or why it failed (`error`). Once `status` is `done` it is a video like any other: add it to the `sources` of a project and use it in clips. The words become its transcript. The same page with the same values is not drawn again, and `POST /api/export/<id>/cancel` stops a drawing.
+
+An export draws the pages that are only there as drafts first, and says so in its `stage`. The full-size file is kept, so the next export does not draw them again.
+
+In Edit, a clip made from a page has a Page panel with the `settings` of the page:
+
+| `type`   | Fields                | In the panel          |
+| -------- | --------------------- | --------------------- |
+| `choice` | `options`, a list of texts | Buttons, or a list |
+| `number` | `min`, `max`, `step`  | A slider              |
+| `text`   |                       | A text field          |
+
+Other types can only be set through the API. While the video is paused, the page itself is shown in place of the file, so a change is visible at once. The new draft is made in the background and then takes the place of the old one in that clip, as one step of undo. A clip that showed the whole page follows its new length, a trimmed one keeps its edges. Phones show the file only.
+
+A page used as an insert has the same settings: choose the insert and press "Settings of the page".
+
+`POST /api/media/<id>/live` with `{"values": {"shot": "main"}}` does the same drawing without the page being sent again: the values it does not name stay, and the answer is the new media. `GET /api/media/<id>` has the page's `settings` and `values` in `live`.
+
+Progress and errors are kept until the server restarts; after that an unfinished page answers 404, send it again. A file that no project uses is deleted after a day.
+
+For a recording that does not exist yet, send its length and words instead of a page: `{"name": "line 4", "duration": 2.5, "words": [...]}` gives silence with a transcript, ready at once.
+
+### Takes
+
+A clip can have other recordings to choose from. In Edit, the Takes panel looks for the words of the clip in every file of the project and lists each reading it finds; a click puts that reading in the place of the clip and plays it. What follows moves along, the frame and the volume stay.
+
+What is pinned to the clip goes to the same words of the new reading. A word that was heard otherwise is still the same place, and the edges of one take are the edges of the other. Only when a word is missing is the place a guess, marked "check". It remembers where it was in `was`, so going back to the old take puts it there again.
+
+`line` of a clip is what should be said in it, spelled as it should be: `{"id": "c4", "line": "We still don't know who Jia Tan is.", ...}`. Takes are then looked for by this text, and a name that was recognised wrongly gets its spelling in the captions when the take is chosen. Words that were said otherwise stay as they were said. A clip made from a live page has its text from the page. It can be read and changed in the Takes panel under "What should be said".
+
+A recording can be laid where another picture was, so that a face takes the place of an avatar. "Fit this recording to the frame" in the Takes panel shows the other picture through the video; drag and resize until they match. It is kept once for the whole file, in `fit` of its source: `x` and `y` in widths and heights of the picture, `scale` around its middle. A clip or a take can have a `fit` of its own instead. Frames and moves lie on top of it.
+
+In the project file the reading in use is the clip itself, and the others are its `takes`:
+
+```json
+{"id": "c4", "media_id": "<placeholder>", "in_sec": 0, "out_sec": 7.4,
+ "takes": [{"media_id": "<recording>", "in_sec": 41.1, "out_sec": 49.0}]}
+```
+
+Every file named there has to be in the `sources` of the project. Splitting a clip drops its `takes`, since they are of the whole line; the panel finds them again for each part.
+
+`POST /api/match` does the search. It gets words, as `GET /api/media/<id>` has them in `segments`, and moments of the line that should be found in the readings:
+
+```json
+{"line": [{"start": 0, "end": 0.4, "text": "Half"}], "recording": [], "moments": [0.2],
+ "text": "Half a second.", "edges": [0, 2.5], "into": [41.1, 43.9]}
+```
+
+The last three may be left out. `text` is what should be said: the search goes by it, and words are compared by their sound too. `edges` are `in_sec` and `out_sec` of the clip as it is now, and `into` those of the take it gets, when it is already chosen: moments at an edge then go to the edge.
+
+The answer is a list of readings in the order of the recording: `in_sec`, `out_sec`, `score` (1 when all words are the same) and `moments`, each with `at`, its time in the recording, and `sure`, false when the word at that moment is missing there. `spelling` lists the words that `text` spells otherwise: `start` and `end` in the recording and the `words` to put there with `PUT /api/media/<id>/transcript`. Words are matched as one sequence, so a phrase that comes twice in a line is not mixed up.
+
+When the text of a recording is known, `POST /api/media/<id>/transcribe` takes it as `text`, with a `language`. It works as described in "Timing a known text".
+
+### A separate microphone
+
+In Edit, open Sound and add the recording of the microphone to the video of the camera. The two are matched by the rhythm of their loudness, and the camera's own sound is switched off. If they do not clearly belong together, both stay on and the start can be set by hand. The clocks of two devices drift apart in very long recordings; this is not corrected.
+
+Through the API: upload the sound to `POST /api/extra-audio`, ask `POST /api/media/<id>/microphone` with `{"track": "<extra_audio_id>"}` for its `offset` and whether it is `sure`, then put it into the source:
+
+```json
+{"media_id": "<camera>", "volume": 0, "linked_tracks": [{"id": "<extra_audio_id>", "offset": -1.31, "volume": 1}]}
+```
+
+A time of the video plus `offset` is the same moment of the track. The words of a linked track in `track_segments` are in the time of the video.
+
+### Inserts and sound effects
+
+A picture or a video can lie over the clips, and a short sound can be heard at a moment. In Edit, open Inserts, put the playhead on a word and add the file. Drag it along the strip, pull its ends, and drag it over the video to move it.
+
+An insert is pinned to a moment of a clip, not to a time of the finished video. Trimming, splitting and moving clips leave it on its words. When the clip gets another take, or its live page gets another text, the insert goes to the same words there. If a word is not said in the new take, the place is a guess and the insert is marked "check". When its words are cut away, it is not seen until they come back.
+
+In the project file they belong to an output, next to its `clips`:
+
+```json
+{
+  "inserts": [{
+    "id": "i1", "media_id": "<picture or video>", "name": "The letter",
+    "start": {"clip": "c4", "at": 12.4}, "end": {"clip": "c5", "at": 3.1},
+    "mode": "fit", "size": 1, "x": 50, "y": 50, "backdrop": true, "in_sec": 0, "volume": 0
+  }],
+  "effects": [{"id": "e1", "track_id": "<extra_audio_id>", "at": {"clip": "c4", "at": 12.4}, "lead": 0.32, "volume": 1}]
+}
+```
+
+- `at` is a time in the file of the clip, like its `in_sec`.
+- `end` is a moment too, or a number of seconds, or `"next"`: until the next insert starts, or the video ends. An end that is gone or comes before the start counts as the end of the clip the insert starts in.
+- `size` 1 fits the whole picture into the frame (`"fit"`) or fills the frame (`"fill"`). `x` and `y` go from 0 (left, top) to 100 (right, bottom).
+- `backdrop` hides the clips around the picture. A video starts at `in_sec`, is silent unless it has a `volume`, and holds its last frame if it is too short.
+- Where inserts overlap, the one that starts later is on top. Captions are above all of them.
+- An effect starts `lead` seconds before its moment, so that the hit of the sound falls on it. The editor finds the loudest place by itself.
+
+Pictures are sent to `POST /api/pictures` (form field `file`), videos are uploaded like any other, a live page can be an insert as well, and sounds go to `POST /api/extra-audio`. Files used only as inserts need not be in `sources`. A clip that repeats for the length of a sound cannot have inserts.
+
+An insert can also come and go in motion. In the panel, choose how it arrives and leaves, and by how much it grows while it is seen:
+
+```json
+{"enter": {"kind": "fly", "side": "right", "duration": 0.4}, "leave": {"kind": "fade", "duration": 0.4}, "push": 0.05}
+```
+
+- `kind` is `"fade"`, `"fly"` (from or to a `side`: `"left"`, `"right"`, `"top"`, `"bottom"`) or `"zoom"`. `null` is a hard cut.
+- `start` is when the insert has arrived, and `end` is when it begins to leave. The motions lie outside of the two, so a sound on `start` falls on the landing.
+- `push` 0.05 makes it grow by 5 % from its first frame to its last.
+
+### Settings
+
+The button at the top, on the start page and inside a project, opens the choices that all projects share: the watermark, the format of exports, how pauses are removed, and the look of new projects. On a phone it is on the start page and under Export.
+
+The watermark is on until the user turns it off there, by hand. It is not a part of a project: the API refuses to change it, and a `watermark` in a project or in an export request is ignored. `GET /api/settings` shows whether it is on.
+
+### Playing
+
+Stop goes back to where playing was started, and a second press to the beginning. The buttons beside it go from cut to cut. The menu on the right plays at up to twice the speed without raising voices, and repeats the clip or two seconds on both sides of the nearest cut while you work on it. The volume and the switch next to it are only for listening: nothing of that is in the export. The level above the slider is that of the video itself, and it turns red when the sound is too loud for a file. The "?" at the top lists the keys.
+
+### Music, voice and loudness
+
+"Add music or voice" in the Sound panel puts a sound under the whole video. Set to Music, it steps back while somebody speaks. "Start here" and "End here" pin its ends to the clips at the playhead, so it stays with them when others are cut. It can fade, skip its beginning, and begin again when it is over. On the strip a sound is a bar: drag it to move it, and its edges to cut it. "Again here" lays the same one a second time. Beside every volume are two buttons: one mutes the sound, in the export too, and the other plays nothing else until it is pressed again. "Clean the voice" makes a new recording with less noise and rumble, even in level, in time with the old one. The old one is kept, and the switch brings it back. "Loudness for YouTube" brings the export to -14 LUFS with peaks below -1 dBTP; the editor keeps playing at its own level.
+
+Apart from that, the editor plays the same samples with the same gains as the export. A test compares the two.
+
+Through the API, all of it is in `tracks` and `loudness` of an output:
+
+```json
+{"loudness": -14,
+ "tracks": [{"id": "<extra_audio_id>", "duration": 180.5, "volume": 0.5, "role": "music", "duck": 12,
+             "start": {"clip": "c2", "at": 1.0}, "end": 95.5, "in_sec": 0, "loop": true, "fade_in": 1.5, "fade_out": 2.5}]}
+```
+
+`start` and `end` are a moment of a clip or seconds of the output. Without them the sound begins with the video and goes on until one of the two is over. `duck` says by how many dB it steps back. Clips always count as a voice when they are heard; a sound under the output does with `"role": "voice"`. A track with nothing but a `volume` is mixed in as before.
+
+`id` is the file. The same one can be in `tracks` more than once: the later ones have a `key`, 16 hexadecimal digits that are unique in the output. Where it is missing, the server adds one. `"muted": true` on a track, and `"source_muted": true` on the output for the sound of the clips, silence them without touching their volumes. The `track_segments` of a track are in the time of its file, and its captions go where it is heard.
+
+`GET /api/sound/<id>` tells for a media file or an added sound when somebody speaks (`voice`) and its `loudness`. `POST /api/sound/<id>/clean` cleans a voice and answers with a new `extra_audio_id`. Put that into the track as its `id`, and the old one as `raw`. For the sound of the video itself, add it to `linked_tracks` with `"raw": "source"` and set the `volume` of the source to 0.
+
+### Moves of the frame
+
+The frame of a clip can move: a punch in on a word, a slow push, a jump back. In Edit, open Frame, put the playhead on a word and choose Punch in, Slow push or New move. Zoom and place then set where the move arrives. Moves have a row of their own on the strip, and a sound on the start or the end of one goes along when it is dragged. Like inserts, they go to the same words when the clip gets another take.
+
+```json
+{"id": "c4", "media_id": "…", "in_sec": 10, "out_sec": 30, "frame": null, "moves": [
+  {"id": "m1", "at": 12.4, "duration": 0.45, "curve": "smooth", "frame": {"mode": "fill", "x": 40, "y": 30, "zoom": 1.4}},
+  {"id": "m2", "at": 15, "duration": "next", "curve": "linear", "frame": {"mode": "fill", "x": 40, "y": 30, "zoom": 1.48}}
+]}
+```
+
+- `at` is when the move begins, as a time in the file of the clip. It starts from wherever the frame is at that moment and ends at its own `frame`.
+- `duration` is in seconds. 0 is a jump, and `"next"` lasts until the next move begins, or the clip ends.
+- `curve` is `"smooth"`, `"out"` (a fast start) or `"linear"`.
+- Moves before `in_sec` have already happened. Both parts of a split clip keep all of them, so the cut is not seen.
+
+A clip with moves is drawn with a precision of parts of a pixel, which takes longer to export. The other clips are exported as fast as before.
 
 ### Timing a known text
 
@@ -192,7 +385,7 @@ Environment variables (see `docker-compose.yml`):
 | `WHISPER_COMPUTE`     | `int8`       | CTranslate2 compute type (`int8`, `int8_float16`, `float16`).   |
 | `WHISPER_DEVICE`      | `cpu`        | `cpu` or `cuda`. CUDA needs nvidia-container-toolkit on host.   |
 | `WHISPERX_SKIP_ALIGN` | `0`          | `1` skips wav2vec2 alignment (faster, coarser word timing).     |
-| `MAX_FETCH_SEC`       | `900`        | Max duration for URL import. Longer → 413.                       |
+| `MAX_FETCH_SEC`       | `900`        | Max duration for URL import, of the video or of the part that is asked for. Longer → 413. |
 | `MAX_UPLOAD_BYTES`    | `2147483648` | Max upload size (2 GB default).                                 |
 | `EXPORT_KEEP_DAYS`    | `7`          | Days before an exported file is deleted; `0` keeps them. Projects stay. |
 | `ALLOWED_HOSTS`       | empty        | Extra host names the app is opened under, comma-separated.      |
@@ -208,6 +401,7 @@ Data layout:
 ├── outputs/    # rendered MP4s and GIFs, timeline thumbnails
 ├── projects/   # one JSON file per project: its clips, formats, captions
 ├── models/     # cached Whisper + wav2vec2 weights
+├── settings.json # export format and the look new projects start with
 └── phones.json # paired phones
 ```
 
@@ -231,7 +425,7 @@ Progress flows over `/ws/progress/{job_id}`. Long operations (download, transcri
 They're cloud SaaS — faster to set up and more polished, but your footage goes to their servers and you pay a monthly subscription for any real use. Cut/Storm runs locally, has no account, and costs nothing beyond electricity.
 
 **How is this different from Kdenlive / DaVinci Resolve?**
-Those are full NLEs with timelines, layers, keyframes, and colour grading. Cut/Storm has one row of clips, captions and sound under it. If you need layers, use an NLE.
+Those are full NLEs with timelines, layers, keyframes, and colour grading. Cut/Storm has one row of clips, with captions, inserts and sound that follow it. If you need more than that, use an NLE.
 
 **Does Whisper really run on my machine?**
 Yes. Models download from Hugging Face on first use and live in `./data/models/`. After that you can run without internet access.

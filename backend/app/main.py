@@ -19,7 +19,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import export_jobs, phones, routes_clips, routes_export, routes_media, routes_phones, routes_projects, routes_transcribe, routes_uploads, url_import, ws
+from . import export_jobs, phones, routes_clips, routes_export, routes_media, routes_phones, routes_projects, routes_transcribe, routes_uploads, settings, tools, url_import, ws
 from .cleanup import orphan_loop, sweep_loop, sweep_orphans
 from .ingest import transcribe_tasks
 from .routes_media import FONTS_DIR
@@ -68,13 +68,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="CutStorm", lifespan=lifespan)
 app.add_middleware(phones.PhoneGate)
 app.add_middleware(SameSiteOnly)
-for module in (routes_transcribe, url_import, routes_projects, routes_media, routes_export, routes_clips, routes_phones, routes_uploads):
+for module in (routes_transcribe, url_import, routes_projects, routes_media, routes_export, routes_clips, routes_phones, routes_uploads, settings):
     app.include_router(module.router)
 
 
 @app.get("/health")
 def health() -> JSONResponse:
-    return JSONResponse({"status": "ok"})
+    """`tools` has the versions of what Cut/Storm works with. None means it is missing: without yt_dlp nothing
+    can be imported by its link."""
+    return JSONResponse({"status": "ok", "tools": tools.found()})
 
 
 @app.websocket("/ws/progress/{job_id}")

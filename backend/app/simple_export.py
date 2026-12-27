@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .export_jobs import ExportJob
-from .ffmpeg_graph import audio_mix, loop_filters
+from .ffmpeg_graph import audio_mix, loop_filters, source_slice
+from .transcribe import sound_input
 from .video_codec import h264_args
 
 log = logging.getLogger(__name__)
@@ -80,11 +81,14 @@ def run_filter_only(
         [0:v] / [0:a]   — source video / source audio
         [1:a], [2:a]... — extras (in order)
         [N+1:v]         — watermark PNG (if enabled), N = len(extras)
+        [last:a]        — source audio, when only a part of the source is used
     """
     extras = list(extras or [])
+    part = source_slice(source, trim_in, trim_duration, fps)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    pre = f"select='{select_expr}',setpts=N/FRAME_RATE/TB," if select_expr else ""
+    pre = part.picture
+    pre += f"select='{select_expr}',setpts=N/FRAME_RATE/TB," if select_expr else ""
     chain_main = canvas_filter if canvas_filter else f"scale={target_w}:{target_h}"
 
     loop = loop_filters(trim_duration, loop_total_duration, fps)
@@ -106,7 +110,7 @@ def run_filter_only(
         video_chain = f"[0:v]{pre}{chain_main}{loop_video}[v]"
 
     audio_chain, audio_args = audio_mix(
-        source=0 if source_has_audio else None,
+        source=None if not source_has_audio else 1 + len(extras) + has_watermark if part.sound else 0,
         source_volume=source_volume,
         extras=extras,
         first_extra=1,
@@ -117,18 +121,16 @@ def run_filter_only(
     filter_complex = ";".join(filter(None, [video_chain, audio_chain]))
 
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error"]
-    if trim_in > 0.0:
-        cmd += ["-ss", f"{trim_in:.3f}"]
-    if trim_duration is not None and trim_duration > 0.0:
-        cmd += ["-t", f"{trim_duration:.3f}"]
-    cmd += ["-i", str(source)]
+    cmd += part.input if part.sound else sound_input(source)
     for path, _vol in extras:
         # In loop mode the FIRST extra drives total length, do not cap any
         # extra. In non-loop mode each extra is padded by `apad`, so capping
         # would needlessly truncate them — skip the -t too.
-        cmd += ["-i", str(path)]
+        cmd += sound_input(path)
     if has_watermark:
         cmd += ["-loop", "1", "-i", str(watermark_path)]
+    if source_has_audio:
+        cmd += part.sound
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]", *audio_args,
@@ -137,7 +139,7 @@ def run_filter_only(
     # -shortest keeps output bounded: the watermark loop / aloop chains
     # are infinite, the source video and (in loop mode) the looped video
     # chain are not. Without -shortest the encoder would never reach EOF.
-    cmd += ["-shortest", str(out)]
+    cmd += [*part.end(changed=bool(loop or select_expr)), str(out)]
     log.info("simple_export.filter_only cmd=%s", " ".join(cmd))
     _run(cmd, job)
     if on_progress is not None:

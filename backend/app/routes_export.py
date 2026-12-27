@@ -13,7 +13,7 @@ from typing import Callable
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from . import canvas as canvas_mod, export_jobs, renderer, silence, simple_export, ws
+from . import canvas as canvas_mod, export_jobs, renderer, settings, silence, simple_export, ws
 from .ffmpeg_graph import to_sdr
 from .models import Canvas, ExportRequest, ExportResponse, Segment, Word
 from .storage import (
@@ -283,6 +283,7 @@ def render_plan(
     render_url: str,
     on_progress: Callable[[int], None],
     job: export_jobs.ExportJob,
+    watermark: bool,
 ) -> None:
     """Render the MP4 the cheapest way that gives the requested result. Blocking."""
     loop_active = plan.loop_duration is not None
@@ -301,7 +302,7 @@ def render_plan(
 
     # Watermark PNG is bundled into the Vite build output, so it lives
     # alongside other static assets after `docker compose up --build`.
-    watermark_path = (STATIC_DIR / "watermark.png") if req.watermark else None
+    watermark_path = (STATIC_DIR / "watermark.png") if watermark else None
     if watermark_path is not None and not watermark_path.exists():
         log.warning("export.watermark_missing path=%s — exporting without it", watermark_path)
         watermark_path = None
@@ -444,7 +445,7 @@ async def api_export(
         # The partial file goes before the next render in the queue starts: that
         # one may be writing to the same path.
         try:
-            render_plan(plan, req, out, render_url, on_progress, job)
+            render_plan(plan, req, out, render_url, on_progress, job, watermark)
             if gif is not None:
                 # The MP4 stays on disk, so it can still be downloaded.
                 log.info("export.gif start video_id=%s quality=%s", req.video_id, req.gif_quality)
@@ -454,6 +455,7 @@ async def api_export(
                 out.unlink(missing_ok=True)
             raise
 
+    watermark = settings.watermark()
     # Registered before anything slow, so a cancel always finds it.
     job = export_jobs.begin(req.video_id)
     try:

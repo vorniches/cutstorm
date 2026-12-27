@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -11,6 +12,8 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, Optional
+
+import numpy as np
 
 from .models import Segment, Word
 
@@ -30,6 +33,17 @@ class ProbeInfo:
     audio_codec: str | None = None
     # Recorded in high dynamic range (what iPhones do by default).
     hdr: bool = False
+    # Parts of the picture can be seen through.
+    alpha: bool = False
+
+    @property
+    def reader(self) -> list[str]:
+        """What ffmpeg needs in front of the file. Its own decoders of VP8 and VP9 drop the transparency."""
+        return ["-c:v", {"vp8": "libvpx", "vp9": "libvpx-vp9"}[self.video_codec]] if self.alpha and self.video_codec in ("vp8", "vp9") else []
+
+
+# Pixel formats with a fourth channel. A GIF says it has one whether it needs it or not.
+_SEE_THROUGH = re.compile(r"^(yuva|rgba|bgra|argb|abgr|gbrap|ya\d|pal8)")
 
 
 def probe(video: Path) -> ProbeInfo:
@@ -37,8 +51,8 @@ def probe(video: Path) -> ProbeInfo:
         [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,time_base,color_transfer"
-            ":stream_side_data=rotation:format=duration",
+            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,time_base,color_transfer,pix_fmt"
+            ":stream_side_data=rotation:stream_tags=alpha_mode:format=duration",
             "-of", "json",
             str(video),
         ],
@@ -73,7 +87,39 @@ def probe(video: Path) -> ProbeInfo:
         video_codec=vid.get("codec_name"),
         audio_codec=aud.get("codec_name") if aud else None,
         hdr=vid.get("color_transfer") in ("smpte2084", "arib-std-b67"),
+        alpha=vid.get("codec_name") != "gif" and (
+            {k.lower(): v for k, v in vid.get("tags", {}).items()}.get("alpha_mode") == "1" or bool(_SEE_THROUGH.match(vid.get("pix_fmt") or ""))),
     )
+
+
+@functools.lru_cache(maxsize=1)
+def _has_libopus() -> bool:
+    return " libopus " in subprocess.run(["ffmpeg", "-hide_banner", "-decoders"], capture_output=True, text=True).stdout
+
+
+@functools.lru_cache(maxsize=1024)
+def _is_opus(path: str, _changed: int) -> bool:
+    done = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path],
+                          capture_output=True, text=True)
+    return done.stdout.strip() == "opus"
+
+
+def sound_input(path: Path) -> list[str]:
+    """How ffmpeg is told to read a file for its sound. Its own decoder of Opus puts loud bursts into what
+    Chrome records from a microphone; the library that Opus comes from does not."""
+    try:
+        opus = _has_libopus() and _is_opus(str(path), Path(path).stat().st_mtime_ns)
+    except OSError:
+        opus = False
+    return [*(["-c:a", "libopus"] if opus else []), "-i", str(path)]
+
+
+def probe_pixels(path: Path) -> str | None:
+    """How the pixels of a picture are stored, such as rgba."""
+    return subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    ).stdout.strip() or None
 
 
 def _steady_fps(stream: dict) -> Fraction | None:
@@ -309,16 +355,27 @@ def _synthesize_words(text: str, start: float, end: float) -> list[Word]:
     ]
 
 
+def _speech(path: Path) -> "str | np.ndarray":
+    """What Whisper gets. It would read a file itself, but Opus with the wrong decoder."""
+    how = sound_input(path)
+    if how[0] == "-i":
+        return str(path)
+    done = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", *how, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                          capture_output=True, check=True)
+    return np.frombuffer(done.stdout, np.int16).astype(np.float32) / 32768
+
+
 def _raw_transcribe_stream(
     video: Path,
     language: Optional[str],
     model_name: Optional[str],
+    filter_silence: bool = True,
 ) -> Iterator[tuple[dict, object]]:
     """Yield (segment_dict, info) tuples from faster-whisper as they arrive."""
     model = _get_fw_model(model_name)
     lang = None if language in (None, "auto") else language
     segments, info = model.transcribe(
-        str(video),
+        _speech(video),
         language=lang,
         beam_size=5,
         # Anti-hallucination / anti-cross-lingual-leak: both taken from the
@@ -328,7 +385,7 @@ def _raw_transcribe_stream(
         # transcribing. VAD filter gives cleaner segment boundaries and avoids
         # the model inventing speech during silence.
         condition_on_previous_text=False,
-        vad_filter=True,
+        vad_filter=filter_silence,
     )
     for seg in segments:
         yield (
@@ -515,6 +572,7 @@ def transcribe_stream(
     on_segment: Optional[SegmentCb] = None,
     on_progress: Optional[ProgressCb] = None,
     cancel_check: Optional[CancelCheck] = None,
+    filter_silence: bool = True,
 ) -> tuple[list[Segment], Optional[str]]:
     """Streaming pipeline: each whisper segment is per-segment aligned and
     pushed via `on_segment(seg, index, percent)` as soon as its word timings
@@ -545,7 +603,7 @@ def transcribe_stream(
 
     want_align = not _skip_align()
 
-    for raw_seg, info in _raw_transcribe_stream(video, language, model_name):
+    for raw_seg, info in _raw_transcribe_stream(video, language, model_name, filter_silence):
         if cancel_check and cancel_check():
             log.info("transcribe_stream.cancelled after %d segments", len(out))
             return (out, detected_lang)

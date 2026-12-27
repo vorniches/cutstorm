@@ -3,17 +3,22 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { boxStyle, CaptionText, segmentAt } from "../captions/CaptionBox";
 import type { CustomCrop, Position, Size } from "../captions/types";
 import { player, usePlayer } from "../project/player";
+import { useSpoken } from "../project/spoken";
 import { useUploads } from "../project/media";
-import { currentOutput, editOutput, gesture, set, useEditor } from "../project/store";
-import { changeClip } from "../project/ops";
+import { useSettings } from "../project/settings";
+import { currentOutput, editOutput, set, useEditor } from "../project/store";
+import { changeFrame } from "../project/ops";
 import { frameOf, outputCaptions, placeOutput, pictureOf, targetSize, type Placed, type ShownSegment } from "../project/timeline";
 import type { Clip, Media, Output } from "../project/types";
-import { chosenClip } from "./actions";
+import { chosenFrame, seekArrival } from "./actions";
+import { follow } from "./follow";
+import { InsertLayer, InsertMover, useLayer } from "./Inserts";
+import { FitLayer } from "./Fit";
+import { LiveFrame } from "./Live";
 import { Watermark } from "./Watermark";
-import { clock, Icon } from "./ui";
 
 export function wholeSource(m: Media): Placed[] {
-  const clip: Clip = { id: "source", media_id: m.id, in_sec: 0, out_sec: m.duration, volume: 1, frame: null };
+  const clip: Clip = { id: "source", media_id: m.id, in_sec: 0, out_sec: m.duration, volume: 1, frame: null, moves: [], takes: [] };
   return [{ clip, firstFrame: 0, frames: 0, start: 0, end: m.duration }];
 }
 
@@ -31,6 +36,7 @@ export function usePlaced(): Placed[] {
 }
 
 export function Stage() {
+  const watermark = useSettings((s) => s.watermark);
   const project = useEditor((s) => s.project)!;
   const media = useEditor((s) => s.media);
   const transcripts = useEditor((s) => s.transcripts);
@@ -40,6 +46,7 @@ export function Stage() {
   const uploads = useUploads();
   const placed = usePlaced();
   const cutting = view === "cut";
+  const { inserts, effects, heard } = useLayer(cutting ? null : output, placed);
   const cropping = !cutting && panel === "frame" && output?.canvas.mode === "custom";
   const canvas = cutting || cropping || !output ? { ...SOURCE_CANVAS, bg_color: placed[0] && media[placed[0].clip.media_id]?.is_audio_only ? "#00B140" : output?.canvas.bg_color ?? "#000000" } : output.canvas;
 
@@ -55,20 +62,24 @@ export function Stage() {
   useEffect(() => player.attach(picture.current!), []);
 
   const sources = project.sources;
-  const tracks = cutting ? [] : output?.tracks;
-  const volume = cutting ? 1 : output?.source_volume;
+  const volume = cutting ? 1 : output?.source_muted ? 0 : output?.source_volume;
+  const solo = usePlayer((s) => s.solo);
   const canvasKey = JSON.stringify(canvas);
+  const spoken = useSpoken(heard.some((h) => h.track.duck) ? [
+    ...placed.filter((p) => media[p.clip.media_id]?.has_audio).map((p) => p.clip.media_id),
+    ...sources.flatMap((s) => s.linked_tracks.map((t) => t.id)), ...heard.filter((h) => h.track.role === "voice").map((h) => h.track.id),
+  ] : []);
   useEffect(() => {
-    player.setPlan({ placed, media, sources, canvas, tracks: tracks ?? [], sourceVolume: volume ?? 1 });
+    player.setPlan({ placed, media, sources, canvas, heard, sourceVolume: volume ?? 1, effects, inserts, spoken, solo });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placed, media, sources, canvasKey, tracks, volume]);
+  }, [placed, media, sources, canvasKey, heard, volume, effects, inserts, spoken, solo]);
 
   const first = placed[0] ? media[placed[0].clip.media_id] ?? undefined : undefined;
   const [tw, th] = targetSize(canvas, first);
   const scale = Math.min(room.w / tw, room.h / th) || 0;
   const shown = useMemo(
-    () => (!cutting && output?.captions.enabled ? outputCaptions(project, output, transcripts, placed) : []),
-    [cutting, project, output, transcripts, placed],
+    () => (!cutting && output?.captions.enabled ? outputCaptions(project, output, transcripts, placed, media) : []),
+    [cutting, project, output, transcripts, placed, media],
   );
   const absent = placed.length > 0 && !first;
   const sourceId = useEditor((s) => s.sourceId);
@@ -78,13 +89,17 @@ export function Stage() {
     <div className="stage-room" ref={frame} data-testid="stage">
       <div className="stage" style={{ width: tw * scale, height: th * scale, background: canvas.bg_color }} data-target={`${tw}x${th}`}>
         <div className="picture" ref={picture} />
+        {!cutting && <LiveFrame placed={placed} canvas={canvas} target={[tw, th]} scale={scale} />}
+        {!cutting && !cropping && <InsertLayer shown={inserts} target={[tw, th]} background={canvas.bg_color} />}
         <div className="touch" onClick={() => player.toggle()} data-testid="stage-touch" />
         {!cutting && panel === "frame" && !cropping && output && <Mover output={output} target={[tw, th]} scale={scale} />}
+        {!cutting && panel === "fit" && <FitLayer canvas={canvas} target={[tw, th]} scale={scale} />}
+        {!cutting && panel === "inserts" && <InsertMover shown={inserts} target={[tw, th]} scale={scale} />}
         {cropping && <Cropper crop={output!.canvas.custom} />}
         {!cropping && !cutting && output && (
           <div className="target" style={{ width: tw, height: th, transform: `scale(${scale})` }}>
             {output.captions.enabled && <Caption output={output} shown={shown} scale={scale} target={[tw, th]} />}
-            {output.watermark && <Watermark />}
+            {watermark && <Watermark />}
           </div>
         )}
         {(absent || (!placed.length && pending)) && (
@@ -100,30 +115,6 @@ export function Stage() {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
-
-function follow(e: React.PointerEvent, move: (dx: number, dy: number) => void, tap?: () => void): void {
-  e.stopPropagation();
-  const target = e.currentTarget as HTMLElement;
-  target.setPointerCapture(e.pointerId);
-  const [x, y] = [e.clientX, e.clientY];
-  let moved = false;
-  const done = gesture();
-  const onMove = (m: PointerEvent) => {
-    if (!moved && Math.hypot(m.clientX - x, m.clientY - y) < 5) return;
-    moved = true;
-    move(m.clientX - x, m.clientY - y);
-  };
-  const onUp = (u: PointerEvent) => {
-    target.removeEventListener("pointermove", onMove);
-    target.removeEventListener("pointerup", onUp);
-    target.removeEventListener("pointercancel", onUp);
-    done();
-    if (!moved && u.type === "pointerup") tap?.();
-  };
-  target.addEventListener("pointermove", onMove);
-  target.addEventListener("pointerup", onUp);
-  target.addEventListener("pointercancel", onUp);
-}
 
 const CORNERS = [["tl", -1, -1], ["tr", 1, -1], ["bl", -1, 1], ["br", 1, 1]] as const;
 
@@ -168,15 +159,17 @@ function Caption({ output, shown, scale, target }: { output: Output; shown: Show
 function Mover({ output, target, scale }: { output: Output; target: [number, number]; scale: number }) {
   return (
     <div className="mover" data-testid="mover" onPointerDown={(e) => {
-      const clip = chosenClip();
-      const m = clip && useEditor.getState().media[clip.media_id];
-      if (!clip || !m) return;
-      const f = frameOf(output.canvas, clip, m, target);
+      const chosen = chosenFrame();
+      const m = chosen && useEditor.getState().media[chosen.clip.media_id];
+      if (!chosen || !m) return;
+      const { clip, at, move } = chosen;
+      const f = move?.frame ?? frameOf(output.canvas, clip, m, target);
       const { rect: [, , w, h] } = pictureOf(output.canvas, { ...clip, frame: f }, m, target);
       follow(e, (dx, dy) => {
+        seekArrival();
         const x = w > target[0] + 1 ? clamp(f.x - (dx / scale / (w - target[0])) * 100, 0, 100) : f.x;
         const y = h > target[1] + 1 ? clamp(f.y - (dy / scale / (h - target[1])) * 100, 0, 100) : f.y;
-        editOutput((o) => changeClip(o, clip.id, { frame: { ...f, x, y } }));
+        editOutput((o) => changeFrame(o, clip, at, { ...f, x, y }));
       }, () => player.toggle());
     }} />
   );
@@ -207,24 +200,6 @@ function Cropper({ crop }: { crop: CustomCrop }) {
             });
           })} />
       ))}
-    </div>
-  );
-}
-
-export function Transport() {
-  const { time, playing, duration } = usePlayer();
-  const step = (d: number) => {
-    player.pause();
-    player.seek(time + d);
-  };
-  return (
-    <div className="transport">
-      <button type="button" className="icon" onClick={() => step(-1 / 30)} aria-label="One frame back"><Icon name="left" /></button>
-      <button type="button" className="icon play" onClick={() => player.toggle()} aria-label={playing ? "Pause" : "Play"} data-testid="play" data-playing={playing}>
-        <Icon name={playing ? "pause" : "play"} size={24} />
-      </button>
-      <button type="button" className="icon" onClick={() => step(1 / 30)} aria-label="One frame forward"><Icon name="right" /></button>
-      <span className="time" data-testid="time">{clock(time, true)} / {clock(duration, true)}</span>
     </div>
   );
 }

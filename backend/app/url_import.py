@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Header, HTTPException, Query
 
-from . import storage, ws
+from . import storage, tools, ws
 from .ingest import add_media, finalize_uploaded_media
 from .models import FetchUrlRequest, TranscribeResponse
 from .security import is_public_url
@@ -81,10 +81,11 @@ def _classify_ytdlp_error(msg: str) -> tuple[int, str]:
     return 502, f"Download failed: {first_line}"
 
 
-def _url_cache_entry(url: str) -> Path:
+def _url_cache_entry(url: str, part: tuple[float, float] | None = None) -> Path:
     d = storage.UPLOADS_DIR / "url_cache"
     d.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    whole = url if part is None else f"{url} {part[0]:.3f}-{part[1]:.3f}"
+    key = hashlib.sha256(whole.encode("utf-8")).hexdigest()
     return d / f"{key}.json"
 
 
@@ -93,12 +94,13 @@ def _download_with_ytdlp(
     out_template: str,
     jid: str | None,
     cancel_event: threading.Event | None = None,
+    part: tuple[float, float] | None = None,
 ) -> Path:
     """Runs inside a worker thread. Preflights duration/live, then downloads.
     Returns the final file path. If `cancel_event` is set mid-download the
     progress_hook raises a DownloadError and yt-dlp cleans up partial files."""
     if _yt_dlp is None:
-        raise _FetchError(500, "yt-dlp is not installed")
+        raise _FetchError(503, "Links cannot be imported: yt-dlp is not installed on the server. Install the backend again.")
 
     def _hook(d: dict) -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -125,17 +127,38 @@ def _download_with_ytdlp(
         "restrictfilenames": True,
         "progress_hooks": [_hook],
     }
+    runtime = tools.javascript()
+    if runtime:
+        opts["js_runtimes"] = {runtime["name"]: {"path": runtime["path"]}}
+    if part is not None:
+        # Copied, not encoded. An mp4 hides what lies between the keyframe before the part and its first moment.
+        opts["download_ranges"] = lambda _info, _ydl: [{"start_time": part[0], "end_time": part[1]}]
     with _yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
         if info.get("is_live"):
             raise _FetchError(400, "live streams not supported in first iteration")
         dur = info.get("duration") or 0
-        if dur and dur > MAX_FETCH_SEC:
-            raise _FetchError(413, f"video exceeds MAX_FETCH_SEC={MAX_FETCH_SEC}s limit")
+        if part is not None:
+            if dur and part[0] >= dur:
+                raise _FetchError(422, f"start_sec is past the end of the video, which is {dur:g} s long")
+            if min(part[1], dur or part[1]) - part[0] > MAX_FETCH_SEC:
+                raise _FetchError(413, f"the part exceeds MAX_FETCH_SEC={MAX_FETCH_SEC}s limit")
+        elif dur and dur > MAX_FETCH_SEC:
+            raise _FetchError(413, f"video exceeds MAX_FETCH_SEC={MAX_FETCH_SEC}s limit. Send start_sec and end_sec to take a part of it.")
         info = ydl.extract_info(url, download=True)
         if "requested_downloads" in info and info["requested_downloads"]:
             return Path(info["requested_downloads"][0]["filepath"])
         return Path(ydl.prepare_filename(info))
+
+
+# A part may turn out longer than asked for by this much: files other than mp4 begin at the keyframe before it.
+_KEYFRAMES_SEC = 30
+
+
+def _begins_at(part: tuple[float, float], duration: float) -> float:
+    """Where a part that is `duration` long begins in the original. It ends where it was asked to."""
+    more = duration - (part[1] - part[0])
+    return round(max(0.0, part[0] - more), 3) if more > 0.5 else part[0]
 
 
 def _remux_to_mp4(src: Path) -> Path:
@@ -168,7 +191,9 @@ async def api_fetch_url(
     x_job_id: str | None = Header(default=None),
 ) -> TranscribeResponse:
     """Download a video by URL via yt-dlp, then run the same post-ingest flow
-    as /api/transcribe."""
+    as /api/transcribe. With `start_sec` and `end_sec` only that part is
+    downloaded; `source_start_sec` of the answer plus a time in the new file is
+    the time in the original."""
     jid = job_id or x_job_id
     url = req.url.strip()
     log.info(
@@ -180,7 +205,7 @@ async def api_fetch_url(
 
     storage.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
-    cache_entry = _url_cache_entry(url)
+    cache_entry = _url_cache_entry(url, req.part)
     if cache_entry.exists():
         try:
             data = json.loads(cache_entry.read_text())
@@ -195,7 +220,7 @@ async def api_fetch_url(
                 if req.as_media or meta.get("_cache_key") == cache_key:
                     meta.pop("_cache_key", None)
                     log.info("fetch_url.cache_hit url=%s video_id=%s", url, cached_id)
-                    return TranscribeResponse(**meta)
+                    return TranscribeResponse(**{**meta, "source_start_sec": data.get("source_start_sec")})
 
     stem = f".incoming-url-{os.getpid()}-{int(time.time() * 1000)}"
     out_template = str(storage.UPLOADS_DIR / f"{stem}.%(ext)s")
@@ -205,7 +230,7 @@ async def api_fetch_url(
         _fetch_cancel_events[jid] = cancel_event
     try:
         dl_path = await asyncio.to_thread(
-            _download_with_ytdlp, url, out_template, jid, cancel_event,
+            _download_with_ytdlp, url, out_template, jid, cancel_event, req.part,
         )
     except _FetchError as exc:
         ws.push(jid, {"phase": "download_error", "error": exc.detail})
@@ -239,7 +264,7 @@ async def api_fetch_url(
     except Exception as exc:
         dl_path.unlink(missing_ok=True)
         raise HTTPException(status_code=502, detail=f"probe failed: {exc}")
-    if info.duration > MAX_FETCH_SEC + 1:
+    if info.duration > MAX_FETCH_SEC + (_KEYFRAMES_SEC if req.part else 1):
         dl_path.unlink(missing_ok=True)
         raise HTTPException(
             status_code=413,
@@ -251,13 +276,17 @@ async def api_fetch_url(
     except Exception:
         host = "url"
     filename = f"{host}.mp4"
+    begins = _begins_at(req.part, info.duration) if req.part else None
+
+    def remember(video_id: str) -> None:
+        cache_entry.write_text(json.dumps({"url": url, "video_id": video_id, "source_start_sec": begins}))
 
     if req.as_media:
         media_id = await add_media(dl_path, "mp4", filename)
         meta = json.loads(meta_path(media_id).read_text())
         resp = TranscribeResponse(**{k: v for k, v in meta.items() if k != "_cache_key"})
-        cache_entry.write_text(json.dumps({"url": url, "video_id": media_id}))
-        return resp
+        remember(media_id)
+        return resp.model_copy(update={"source_start_sec": begins})
 
     resp = await finalize_uploaded_media(
         tmp_path=dl_path,
@@ -270,11 +299,11 @@ async def api_fetch_url(
     )
 
     try:
-        cache_entry.write_text(json.dumps({"url": url, "video_id": resp.video_id}))
+        remember(resp.video_id)
     except Exception:
         pass
 
-    return resp
+    return resp.model_copy(update={"source_start_sec": begins})
 
 
 @router.post("/api/fetch-url/{job_id}/cancel")

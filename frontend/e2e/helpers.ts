@@ -19,10 +19,19 @@ function made(name: string, ...args: string[]): string {
 const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"];
 const tone = (hz: number, volume = 0.5) => ["-f", "lavfi", "-i", `sine=f=${hz}:r=48000,volume=${volume}`];
 
+const bursts = ["-f", "lavfi", "-i", "anoisesrc=r=48000:a=0.3:seed=7:d=14,volume='gt(sin(t*7)+sin(t*11.3)+sin(t*3.1),0)':eval=frame"];
+
 export const files = {
   long: () => made("long.mp4", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=24", ...tone(300), ...encode),
   small: () => [["red", "720x1280", 2], ["green", "1280x720", 3], ["blue", "720x1280", 4]].map(([colour, size, d], i) =>
     made(`${colour}.mp4`, "-f", "lavfi", "-i", `color=c=${colour}:s=${size}:r=30:d=${d}`, ...tone(300 * (i + 1), i === 1 ? 0.05 : 0.5), ...encode)),
+  /** One uneven noise, recorded twice: the camera was switched on 1.5 s after the microphone. */
+  microphone: () => made("microphone.wav", ...bursts, "-t", "14"),
+  camera: () => made("camera.mp4", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=30:d=10", ...bursts,
+    "-filter_complex", "[1]atrim=1.5,asetpts=PTS-STARTPTS,lowpass=2500,volume=0.3[a]", "-map", "0:v", "-map", "[a]", ...encode),
+  picture: () => made("picture.png", "-f", "lavfi", "-i", "color=c=blue:s=400x800", "-frames:v", "1"),
+  /** The hit is 0.3 s after the start. */
+  whoosh: () => made("whoosh.wav", "-f", "lavfi", "-i", "aevalsrc='0.9*sin(2000*t)*exp(-60*abs(t-0.3))':s=48000:d=0.8"),
   song: () => made("song.m4a", ...tone(440), "-t", "9", "-c:a", "aac"),
 };
 
@@ -36,7 +45,8 @@ export const transcript = SENTENCES.map((text, i) => {
 export const test = base.extend<{ calm: void }>({
   calm: [async ({ page }, use) => {
     const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    // WebKit's words for a request cut off by leaving the page. All of ours go to our own server.
+    page.on("pageerror", (e) => e.message.endsWith("due to access control checks.") || errors.push(e.message));
     await use();
     expect(errors).toEqual([]);
   }, { auto: true }],
@@ -67,12 +77,19 @@ export async function start(page: Page, input: string | string[], words = false)
   await page.getByTestId("editor").waitFor();
 }
 
-export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "pauses"): Promise<void> {
+export async function panel(page: Page, name: "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "inserts" | "pauses"): Promise<void> {
   const phone = isPhone(page);
   if (phone && (await page.getByTestId("close-panel").count())) await page.getByTestId("close-panel").click();
   const id = name === "pauses" ? "tool-pauses" : phone ? `tool-${name === "captions" ? "text" : name}` : `tab-${name}`;
   await page.getByTestId(id).click();
   await expect(page.getByTestId("panel")).toHaveAttribute("data-panel", name);
+}
+
+/** Flips the switch of the watermark the way the editor does: from a page. */
+export async function watermark(page: Page, on: boolean): Promise<void> {
+  const base = test.info().project.use.baseURL!;
+  const r = await page.request.put("/api/settings/watermark", { data: { on }, headers: { origin: new URL(base).origin } });
+  expect(r.ok()).toBe(true);
 }
 
 export async function closePanel(page: Page): Promise<void> {

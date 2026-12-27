@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import cleanup, projects, storage
+from app import cleanup, projects, storage, ws
 from app.main import app
 from app.transcribe import probe
 
@@ -23,6 +23,7 @@ def data(tmp_path, monkeypatch):
     for name in ("uploads", "outputs"):
         (tmp_path / name).mkdir()
         monkeypatch.setattr(storage, f"{name.upper()}_DIR", tmp_path / name)
+    monkeypatch.setattr(ws, "_loop", None)  # an earlier test may have closed the server it belongs to
     return tmp_path
 
 
@@ -60,7 +61,7 @@ def clip(media_id: str, a: float, b: float, **more) -> dict:
 
 def project(outputs: list[dict], **more) -> dict:
     used = dict.fromkeys(c["media_id"] for o in outputs for c in o["clips"])
-    plain = {"watermark": False, "captions": {"enabled": False}, "canvas": {"preset": "9:16"}}
+    plain = {"captions": {"enabled": False}, "canvas": {"preset": "9:16"}}
     return {"id": PROJECT, "name": "p", "sources": [{"media_id": m} for m in used],
             "outputs": [{**plain, **o} for o in outputs], **more}
 
@@ -98,6 +99,21 @@ def sound(path: Path, tmp: Path) -> np.ndarray:
 def pitch(samples: np.ndarray) -> float:
     spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples))))
     return float(np.fft.rfftfreq(len(samples), 1 / 48000)[spectrum.argmax()])
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_colours_stay_as_they_are(client, data, on, watermark, overlay_page):
+    watermark(on)
+    tagged = ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709"]
+    a = media(data, "a" * 16, "-f", "lavfi", "-i", "color=c=0xCC9980:s=1080x1920:r=30:d=1", *tagged, "-c:v", "libx264")
+    out = {"id": OUT1, "clips": [clip(a, 0, 0.4), clip(a, 0.5, 1)]}
+    assert export(client, project([out]))[OUT1]["state"] == "done"
+
+    def planes(path):
+        return np.frombuffer(subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-vf", "crop=2:2:100:100", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"],
+            capture_output=True, check=True).stdout, np.uint8).astype(int)
+    assert abs(planes(storage.output_path(OUT1)) - planes(storage.find_media_file(a))).max() <= 2  # the encoder's own rounding
 
 
 def test_clips_of_different_files_become_one_video(client, data, tmp_path):
@@ -242,7 +258,7 @@ def test_an_older_project_opens_as_one_clip_and_still_answers_the_old_api(client
 
     assert save(client, got).status_code == 200
     after = client.get(f"/api/transcripts/{vid}").json()["project"]
-    for key in ("audio", "subtitle_track", "extra_segments", "watermark", "canvas", "preset"):
+    for key in ("audio", "subtitle_track", "extra_segments", "canvas", "preset"):
         assert after[key] == before[key], key
 
     # The present editor still saves, and the new form sees it.
@@ -289,6 +305,14 @@ def test_a_save_repeated_after_a_lost_answer_is_one_save(client, data):
     assert save(client, body).json()["revision"] == 1
     assert save(client, body).json()["revision"] == 1
     assert save(client, {**body, "save_id": "s2"}).status_code == 409
+
+
+def test_a_project_can_be_read_changed_and_sent_back(client, data):
+    video = media(data, "a" * 16, *colour("red"))
+    save(client, {**project([{"id": OUT1, "clips": [clip(video, 0, 1)]}]), "save_id": "s1"})
+    read = client.get(f"/api/projects/{PROJECT}").json()["project"]
+    assert save(client, {**read, "name": "changed"}, base=read["revision"]).json()["revision"] == 2
+    assert client.get(f"/api/projects/{PROJECT}").json()["project"]["name"] == "changed"
 
 
 def test_an_export_knows_when_it_is_out_of_date(client, data):

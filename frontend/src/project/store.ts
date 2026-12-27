@@ -5,7 +5,7 @@ import { renameMedia } from "./ops";
 import type { Media, Output, Project } from "./types";
 
 export type View = "home" | "cut" | "join" | "edit" | "export";
-export type Panel = "words" | "captions" | "frame" | "sound" | "pauses" | null;
+export type Panel = "words" | "captions" | "frame" | "sound" | "takes" | "settings" | "inserts" | "pauses" | "fit" | null;
 
 type State = {
   project: Project | null;
@@ -16,6 +16,8 @@ type State = {
   view: View;
   outputId: string | null;
   clipId: string | null;
+  /** The chosen insert or sound effect. Then no clip is chosen. */
+  itemId: string | null;
   /** The source shown in Cut. */
   sourceId: string | null;
   panel: Panel;
@@ -26,7 +28,7 @@ type State = {
 };
 
 const empty: State = {
-  project: null, media: {}, transcripts: {}, view: "home", outputId: null, clipId: null, sourceId: null,
+  project: null, media: {}, transcripts: {}, view: "home", outputId: null, clipId: null, itemId: null, sourceId: null,
   panel: null, editedOn: null, saving: "saved", notice: null,
 };
 
@@ -142,5 +144,10 @@ export const undo = () => !get().editedOn && !began && history().undo();
 export const redo = () => !get().editedOn && !began && history().redo();
 
 export const currentOutput = (s: State): Output | null => s.project?.outputs.find((o) => o.id === s.outputId) ?? null;
+/** A clip of the current output is drawn from a page. */
+export const hasLive = (s: State): boolean => {
+  const o = currentOutput(s);
+  return !!o && [...o.clips, ...o.inserts].some((x) => s.media[x.media_id]?.live);
+};
 
 (window as any).cutstorm = { useEditor };

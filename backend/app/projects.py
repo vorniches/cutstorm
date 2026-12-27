@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -28,11 +28,63 @@ LINKED_TOLERANCE_SEC = 0.5
 projects_lock = threading.RLock()
 
 
+class Was(BaseModel):
+    """Where something was before its word went missing."""
+    media_id: str = Field(pattern=ID)
+    at: float = Field(ge=0.0)
+
+
+class Pin(BaseModel):
+    """A moment of a clip as a time in its source, so cutting around it does not move it."""
+    clip: str = Field(min_length=1, max_length=64)
+    at: float = Field(ge=0.0)
+    # Set while its place is a guess: there it goes back to when the old take returns.
+    was: Was | None = None
+
+
+Seconds = Annotated[float, Field(ge=0.0)]
+
+
 class Track(BaseModel):
     id: str = Field(pattern=ID)
     name: str | None = None
     duration: float | None = None
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    # Only for linked tracks: a time of the video plus this is the same moment of the track.
+    offset: float = 0.0
+    # Tells it from others made of the same file. Without one, the file does.
+    key: str | None = Field(default=None, pattern=ID)
+    # Not heard, neither here nor in the export. It keeps its volume.
+    muted: bool = False
+    # Of a cleaned voice: the track it was made from, or "source" for the sound of the video.
+    raw: str | None = Field(default=None, pattern=r"^(source|[a-f0-9]{16})$")
+    # The rest is only for sound under a whole output. Music steps back under a voice; clips always are one.
+    role: Literal["voice", "music"] | None = None
+    # When it is heard: a moment of a clip, or seconds of the output. No end: as long as there is sound.
+    start: Pin | Seconds = 0.0
+    end: Pin | Seconds | None = None
+    # Where in the file it begins, and whether it begins again when the file is over.
+    in_sec: float = Field(default=0.0, ge=0.0)
+    loop: bool = False
+    fade_in: float = Field(default=0.0, ge=0.0, le=60.0)
+    fade_out: float = Field(default=0.0, ge=0.0, le=60.0)
+    # By how many dB it steps back while somebody speaks.
+    duck: float = Field(default=0.0, ge=0.0, le=60.0)
+
+    @property
+    def plain(self) -> bool:
+        """It just plays from the beginning to the end."""
+        return self.start == 0 and self.end is None and not (self.in_sec or self.loop or self.fade_in or self.fade_out or self.duck)
+
+
+class Fit(BaseModel):
+    """How a recording is shifted and enlarged so that it lies where another picture did. What the frame and its
+    moves do comes on top of it."""
+    # In widths and heights of the picture.
+    x: float = Field(default=0.0, ge=-1.0, le=1.0)
+    y: float = Field(default=0.0, ge=-1.0, le=1.0)
+    # Around the middle.
+    scale: float = Field(default=1.0, ge=0.25, le=4.0)
 
 
 class Source(BaseModel):
@@ -42,6 +94,14 @@ class Source(BaseModel):
     linked_tracks: list[Track] = Field(default_factory=list)
     # Whose words its captions show: "source" or the id of a linked track.
     caption_track: str = "source"
+    # Of the file's own sound. 0 when a separate microphone replaces it.
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    # Of everything cut from this file, unless a clip has its own.
+    fit: Fit | None = None
+
+    def plain_sound(self, in_sec: float) -> bool:
+        """The one-file form can say how it sounds: linked tracks start with the clip."""
+        return self.volume == 1.0 and not any(t.offset or t.raw or in_sec > 0 for t in self.linked_tracks)
 
 
 class Frame(BaseModel):
@@ -52,6 +112,36 @@ class Frame(BaseModel):
     zoom: float = Field(default=1.0, ge=1.0, le=8.0)
 
 
+class Move(BaseModel):
+    """A move of the frame of a clip, from wherever it is at that moment."""
+    id: str = Field(min_length=1, max_length=64)
+    # When it begins, as a time in the source of the clip.
+    at: float = Field(ge=0.0)
+    # In seconds; 0 is a jump. "next": until the next move begins, or the clip ends.
+    duration: Literal["next"] | Annotated[float, Field(ge=0.0, le=600.0)] = 0.5
+    # Where it arrives.
+    frame: Frame
+    curve: Literal["smooth", "out", "linear"] = "smooth"
+    # Its word was missing in a new take.
+    check: bool = False
+    was: Was | None = None
+
+
+class Take(BaseModel):
+    """Another recording that can stand in the place of a clip."""
+    media_id: str = Field(pattern=ID)
+    in_sec: float = Field(ge=0.0)
+    out_sec: float = Field(gt=0.0)
+    # Only when it differs from the one of its source.
+    fit: Fit | None = None
+
+    @model_validator(mode="after")
+    def _range(self) -> "Take":
+        if self.out_sec <= self.in_sec:
+            raise ValueError(f"take: out_sec {self.out_sec} <= in_sec {self.in_sec}")
+        return self
+
+
 class Clip(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     media_id: str = Field(pattern=ID)
@@ -60,6 +150,14 @@ class Clip(BaseModel):
     volume: float = Field(default=1.0, ge=0.0, le=4.0)
     # None: follow the canvas, as projects always did.
     frame: Frame | None = None
+    # What the frame does from there on. Moves before `in_sec` have already happened.
+    moves: list[Move] = Field(default_factory=list)
+    # The other takes; the one in use is the clip itself.
+    takes: list[Take] = Field(default_factory=list)
+    # In the place of the one its source has.
+    fit: Fit | None = None
+    # What should be said here, spelled as it should be.
+    line: str | None = Field(default=None, max_length=20000)
 
     @model_validator(mode="after")
     def _range(self) -> "Clip":
@@ -78,6 +176,56 @@ class Captions(BaseModel):
     size: Size = Field(default_factory=Size)
 
 
+class Motion(BaseModel):
+    """How an insert comes into the picture or leaves it."""
+    kind: Literal["fade", "fly", "zoom"] = "fade"
+    duration: float = Field(default=0.4, gt=0.0, le=5.0)
+    # Where it flies in from, or out to.
+    side: Literal["left", "right", "top", "bottom"] = "right"
+
+
+class Insert(BaseModel):
+    """A picture or a video over the clips."""
+    id: str = Field(min_length=1, max_length=64)
+    # Need not be one of the project's sources.
+    media_id: str = Field(pattern=ID)
+    name: str | None = None
+    start: Pin
+    # A moment too, or "next": when the next insert starts, or a number of seconds.
+    end: Pin | Literal["next"] | Annotated[float, Field(gt=0)]
+    # Where a video starts to play, and how loud it is.
+    in_sec: float = Field(default=0.0, ge=0.0)
+    volume: float = Field(default=0.0, ge=0.0, le=1.0)
+    # `size` 1 fills the frame or fits into it; `x`/`y` (0..100) share out the room that is
+    # left, or say which part of what overflows is seen.
+    mode: Literal["fill", "fit"] = "fit"
+    size: float = Field(default=1.0, ge=0.05, le=8.0)
+    x: float = Field(default=50.0, ge=0.0, le=100.0)
+    y: float = Field(default=50.0, ge=0.0, le=100.0)
+    # The clips are not seen around it.
+    backdrop: bool = True
+    # It has arrived at `start` and begins to leave at `end`: the motions lie outside of the two.
+    enter: Motion | None = None
+    leave: Motion | None = None
+    # By how much it grows while it is seen.
+    push: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Its word was missing in a new take: somebody should look where it is now.
+    check: bool = False
+
+
+class Effect(BaseModel):
+    """A short sound at a moment of a clip."""
+    id: str = Field(min_length=1, max_length=64)
+    track_id: str = Field(pattern=ID)
+    name: str | None = None
+    duration: float | None = None
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    at: Pin
+    # The sound starts this much earlier, so that its hit falls on the moment.
+    lead: float = Field(default=0.0, ge=0.0)
+    check: bool = False
+
+
 class Output(BaseModel):
     id: str = Field(pattern=ID)
     name: str = Field(default="Video", max_length=200)
@@ -87,10 +235,35 @@ class Output(BaseModel):
     # Sound laid under the whole output.
     tracks: list[Track] = Field(default_factory=list)
     source_volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    source_muted: bool = False
     loop: bool = False
-    watermark: bool = True
     # New clips get the volume that makes them as loud as the others.
     even_volume: bool = False
+    # What lies over the clips. An item pinned to a clip that is not there is left out.
+    inserts: list[Insert] = Field(default_factory=list)
+    effects: list[Effect] = Field(default_factory=list)
+    # Bring the finished sound to this loudness, in LUFS. -14 is what YouTube plays at.
+    loudness: float | None = Field(default=None, ge=-40.0, le=-6.0)
+
+    @model_validator(mode="after")
+    def _keys(self) -> "Output":
+        """The same file twice: the later one gets a key, the same one every time."""
+        taken: set[str] = set()
+        for t in self.tracks:
+            n = 0
+            while (t.key or t.id) in taken:
+                n += 1
+                t.key = f"{(int(t.id, 16) + n) % 16 ** 16:016x}"
+            taken.add(t.key or t.id)
+        return self
+
+    @property
+    def muted(self) -> bool:
+        return self.source_muted or any(t.muted for t in self.tracks)
+
+    @property
+    def plain_sound(self) -> bool:
+        return self.loudness is None and all(t.plain for t in self.tracks)
 
 
 class Project(BaseModel):
@@ -114,6 +287,9 @@ class Project(BaseModel):
             for clip in output.clips:
                 if clip.media_id not in known:
                     raise ValueError(f"clip {clip.id} uses media {clip.media_id}, which is not in the project")
+                for take in clip.takes:
+                    if take.media_id not in known:
+                        raise ValueError(f"a take of clip {clip.id} uses media {take.media_id}, which is not in the project")
         ids = [o.id for o in self.outputs]
         if len(ids) != len(set(ids)):
             raise ValueError("two outputs have the same id")
@@ -121,6 +297,17 @@ class Project(BaseModel):
 
     def source(self, media_id: str) -> Source:
         return next(s for s in self.sources if s.media_id == media_id)
+
+    def fit_of(self, clip: Clip) -> Fit | None:
+        return clip.fit or self.source(clip.media_id).fit
+
+    def as_heard(self, output: Output) -> tuple["Project", Output]:
+        """What is muted has no volume."""
+        def quiet(tracks: list[Track]) -> list[Track]:
+            return [t.model_copy(update={"volume": 0.0}) if t.muted else t for t in tracks]
+        sources = [s.model_copy(update={"linked_tracks": quiet(s.linked_tracks)}) for s in self.sources]
+        heard = output.model_copy(update={"tracks": quiet(output.tracks), **({"source_volume": 0.0} if output.source_muted else {})})
+        return self.model_copy(update={"sources": sources}), heard
 
     def output(self, output_id: str) -> Output | None:
         return next((o for o in self.outputs if o.id == output_id), None)
@@ -165,7 +352,8 @@ def save(project: Project, base_revision: int) -> Project:
     """Write the project if nobody changed it since `base_revision`."""
     with projects_lock:
         current = load(project.id)
-        if current and project.save_id and current.save_id == project.save_id:
+        # Whoever read the project sends its save_id back with a change of their own.
+        if current and project.save_id and current.save_id == project.save_id and base_revision != current.revision:
             return current
         if (current.revision if current else 0) != base_revision:
             raise Conflict(project.id)
@@ -198,10 +386,12 @@ def references() -> tuple[set[str], set[str], set[str]]:
     for p in stored():
         for s in p.sources:
             media.add(s.media_id)
-            tracks.update(t.id for t in s.linked_tracks)
+            tracks.update(i for t in s.linked_tracks for i in (t.id, t.raw) if i and i != "source")
         for o in p.outputs:
             outputs.add(o.id)
-            tracks.update(t.id for t in o.tracks)
+            tracks.update(i for t in o.tracks for i in (t.id, t.raw) if i)
+            media.update(i.media_id for i in o.inserts)
+            tracks.update(e.track_id for e in o.effects)
     return media, tracks, outputs
 
 
@@ -217,8 +407,11 @@ def delete_media(media_id: str) -> None:
     media = storage.find_media_file(media_id)
     if media is not None:
         media.unlink()
-    storage.preview_path(media_id).unlink(missing_ok=True)
+    for ext in ("mp4", "webm"):
+        storage.preview_path(media_id, ext).unlink(missing_ok=True)
+        storage.final_path(media_id, ext).unlink(missing_ok=True)
     light.light_path(media_id).unlink(missing_ok=True)
+    (storage.OUTPUTS_DIR / f"sound_{media_id}.json").unlink(missing_ok=True)
     for sheet in storage.OUTPUTS_DIR.glob(f"thumbs_{media_id}_*.jpg"):
         sheet.unlink(missing_ok=True)
 
@@ -273,7 +466,6 @@ def from_media(project_id: str, media: dict) -> Project:
             tracks=laid,
             source_volume=audio.source_volume,
             loop=trim.loop,
-            watermark=state.watermark if state.watermark is not None else True,
         )],
         track_segments=segments,
     )
@@ -284,10 +476,12 @@ def to_state(project: Project) -> ProjectState | None:
     if len(project.outputs) != 1 or len(project.sources) != 1:
         return None
     output, source = project.outputs[0], project.sources[0]
-    if len(output.clips) != 1 or source.media_id != project.id:
+    if len(output.clips) != 1 or source.media_id != project.id or output.inserts or output.effects or not output.plain_sound:
+        return None
+    if output.muted or any(t.muted for t in source.linked_tracks):
         return None
     clip = output.clips[0]
-    if clip.frame is not None or clip.volume != 1.0 or (source.linked_tracks and clip.in_sec > 0):
+    if clip.frame is not None or clip.moves or clip.volume != 1.0 or clip.takes or clip.line or project.fit_of(clip) or not source.plain_sound(clip.in_sec):
         return None
     media = read_media(source.media_id) or {}
     whole = clip.out_sec >= float(media.get("duration") or 0.0) - 1e-3
@@ -304,6 +498,5 @@ def to_state(project: Project) -> ProjectState | None:
         updated_at=project.updated_at,
         extra_segments=project.track_segments,
         subtitle_track=captions.track if captions.track != "clips" else source.caption_track,
-        watermark=output.watermark,
         preset=project.preset,
     )

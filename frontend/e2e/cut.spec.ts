@@ -18,6 +18,9 @@ test("one long video becomes several shorts", async ({ page }) => {
   await page.getByTestId("sentence").nth(2).click();
   await page.getByTestId("make-short").click();
   await expect(page.getByTestId("output")).toHaveCount(2);
+  // The strip was hidden by the panel. It comes back where the player is.
+  await page.waitForTimeout(500);
+  expect((await time(page))[0]).toBeCloseTo(11, 0);
   let p = await saved(page);
   let clip = p.outputs[1].clips[0];
   expect(clip.in_sec).toBeCloseTo(6, 0);
@@ -25,7 +28,9 @@ test("one long video becomes several shorts", async ({ page }) => {
   expect(p.outputs[1].canvas.preset).toBe("9:16");
 
   // The end can be dragged, and that is one step of undo.
-  await drag(page, page.getByTestId("handle-out"), isPhone(page) ? 40 : 160, 0);
+  if (isPhone(page)) await page.locator(".strip-scroll").evaluate((e) => (e.scrollLeft += 200));
+  await expect(page.getByTestId("handle-out")).toBeInViewport();
+  await drag(page, page.getByTestId("handle-out"), isPhone(page) ? 90 : 160, 0);
   p = await saved(page);
   expect(p.outputs[1].clips[0].out_sec).toBeGreaterThan(clip.out_sec + 1);
   await page.getByTestId("undo").click();

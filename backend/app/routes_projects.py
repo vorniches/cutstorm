@@ -35,7 +35,7 @@ from .storage import (
     meta_lock,
     meta_path,
     output_path,
-    preview_path,
+    find_preview,
     referenced_extra_ids,
     update_meta,
     validate_video_id,
@@ -188,8 +188,8 @@ def delete_transcript(video_id: str, drop_video: bool = False) -> dict:
     if drop_video and media is not None:
         media.unlink()
         removed.append("video")
-    preview = preview_path(video_id)
-    if drop_video and preview.exists():
+    preview = find_preview(video_id)
+    if drop_video and preview is not None:
         preview.unlink()
         removed.append("preview")
     if drop_video:
@@ -383,6 +383,7 @@ async def api_create_project(
     if subtitle_track == "source" and spec.subtitles is not None:
         patch["segments"] = [s.model_dump() for s in segments]
         patch["language"] = detected
+        patch["speech"] = "found" if segments else "none_found"
     if spec.name:
         patch["original_filename"] = spec.name
     with projects.projects_lock:
@@ -399,6 +400,7 @@ async def api_create_project(
         "tracks": track_info,
         "subtitle_track": subtitle_track,
         "language": detected,
+        "speech": None if spec.subtitles is None else "found" if segments else "none_found",
         "segments": len(segments),
         "words": sum(len(s.words) for s in segments),
     }

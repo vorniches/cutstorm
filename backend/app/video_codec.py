@@ -40,3 +40,9 @@ def _hardware_works(width: int, height: int) -> bool:
     )
     log.info("video_codec.probe size=%dx%d hardware=%s", width, height, probe.returncode == 0)
     return probe.returncode == 0
+
+
+def clear_args(crf: int = 18) -> list[str]:
+    """VP9 that keeps transparency. The frames have to come as yuva420p."""
+    return ["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1",
+            "-auto-alt-ref", "0", "-colorspace", "bt709", "-color_range", "tv"]

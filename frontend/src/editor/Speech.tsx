@@ -52,7 +52,7 @@ export function Recognise({ media }: { media: Media[] }) {
     try {
       for (const m of idle) {
         const { started } = await transcribe(m.id, language, model);
-        if (started) receiveMedia({ ...m, status: "pending", percent: 0, segments: [] });
+        if (started) receiveMedia({ ...m, status: "pending", percent: 0, speech: null, segments: [] });
       }
       watchMedia();
     } catch (err) {
@@ -71,6 +71,7 @@ export function Recognise({ media }: { media: Media[] }) {
       {idle.length > 0 && <>
         {failed && <p className="error">Recognition failed: {failed.error}</p>}
         {!failed && idle.some((m) => m.status === "stale") && <p className="hint">Recognition was interrupted.</p>}
+        {!failed && idle.length === 1 && idle[0].speech === "none_found" && <p className="hint" data-testid="no-speech">No speech was found here. Check the language, or try again.</p>}
         {media.length > idle.length || idle.length > 1 ? <p className="hint">{idle.length === 1 ? "One video has" : `${idle.length} videos have`} no words yet.</p> : null}
         <SpeechChoice />
         <button type="button" className="wide" onClick={() => void start()} disabled={readonly} data-testid="recognise">Recognise speech</button>

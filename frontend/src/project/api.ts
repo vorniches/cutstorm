@@ -1,4 +1,4 @@
-import type { Segment } from "../captions/types";
+import type { Segment, Word } from "../captions/types";
 import type { ExportFormat, ExportRecord, GifQuality, Media, Project, Track } from "./types";
 
 export class ApiError extends Error {
@@ -39,9 +39,26 @@ export const transcribe = (id: string, language: string, model: string) =>
   call<{ started: boolean }>(`/api/media/${id}/transcribe`, "POST", { language, model });
 export const cancelTranscribe = (id: string) => call(`/api/transcribe/${id}/cancel`, "POST");
 export const getLoudness = (id: string) => call<{ loudness: number | null }>(`/api/media/${id}/loudness`).then((r) => r.loudness);
+export const getSound = (id: string) => call<{ voice: [number, number][]; loudness: number | null }>(`/api/sound/${id}`);
+/** Make a cleaner recording of a voice. */
+export const cleanVoice = (id: string) => call<{ extra_audio_id: string; duration: number }>(`/api/sound/${id}/clean`, "POST");
 export const speechOf = (id: string, body: {
   in_sec: number; out_sec: number; segments: Segment[]; threshold_sec: number; padding_sec: number;
 }) => call<{ keep: [number, number][] }>(`/api/media/${id}/speech`, "POST", body).then((r) => r.keep);
+
+export type Reading = { in_sec: number; out_sec: number; score: number; moments: { at: number; sure: boolean }[];
+  /** Words that the text spells otherwise: when they were heard, and what to write there. */
+  spelling: { start: number; end: number; words: Word[] }[];
+};
+/** Where a line is said in a recording: every reading of it, and where moments of the line are there. */
+export const findReadings = (line: Word[], recording: Word[], moments: number[] = [], more: {
+  /** What the line should say. */
+  text?: string | null;
+  /** The edges of the line, and the ones chosen in the recording. */
+  edges?: [number, number]; into?: [number, number];
+} = {}) => call<Reading[]>("/api/match", "POST", { line, recording, moments, ...more });
+/** How a sound recorded apart from a video lies against it. */
+export const findOffset = (id: string, track: string) => call<{ offset: number; sure: boolean }>(`/api/media/${id}/microphone`, "POST", { track });
 
 export const importLink = (url: string, job: string) =>
   call<{ video_id: string }>(`/api/fetch-url?job_id=${job}`, "POST", { url, as_media: true }).then((r) => r.video_id);
@@ -51,8 +68,21 @@ export async function uploadTrack(file: File): Promise<Track> {
   const form = new FormData();
   form.append("file", file);
   const r = await call<{ extra_audio_id: string; duration: number; name: string }>("/api/extra-audio", "POST", form);
-  return { id: r.extra_audio_id, name: r.name, duration: r.duration, volume: 1 };
+  return { id: r.extra_audio_id, name: r.name, duration: r.duration, volume: 1, offset: 0 };
 }
+export function uploadPicture(file: File): Promise<Media> {
+  const form = new FormData();
+  form.append("file", file);
+  return call<Media>("/api/pictures", "POST", form);
+}
+
+/** When a sound is at its loudest. Of a long one nobody expects a hit. */
+export async function hitOf(track: Track): Promise<number> {
+  if (!track.duration || track.duration > 5) return 0;
+  const { peaks } = await call<{ peaks: number[] }>(`/api/peaks/extra/${track.id}?bins=1000`);
+  return (Math.max(0, peaks.indexOf(Math.max(...peaks))) / Math.max(1, peaks.length)) * track.duration;
+}
+
 export async function transcribeTrack(id: string, language: string, model: string): Promise<Segment[]> {
   const form = new FormData();
   form.append("extra_audio_id", id);

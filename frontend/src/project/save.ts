@@ -154,7 +154,7 @@ function attend(id: string): void {
     if (m.phase === "released" && m.device !== device) onReleased();
     if (m.phase === "editor" && m.device !== device) {
       await flush();
-      set({ editedOn: m.name, clipId: null });
+      set({ editedOn: m.name, clipId: null, itemId: null });
       void release(id);
     }
     if (m.phase === "saved" && m.revision > revision && !running && !waiting() && state().project) void reload(id);
@@ -201,7 +201,7 @@ export async function openProject(id: string, view?: View, outputId?: string | n
   const { project, media } = await read(id);
   changed = false;
   quietly(() => load({
-    project, media, transcripts: words_of(media), view: view ?? firstView(project), clipId: null, panel: null, editedOn: null,
+    project, media, transcripts: words_of(media), view: view ?? firstView(project), clipId: null, itemId: null, panel: null, editedOn: null,
     outputId: project.outputs.find((o) => o.id === outputId)?.id ?? project.outputs[0]?.id ?? null,
     sourceId: project.sources[0]?.media_id ?? null, saving: "saved",
   }));
@@ -212,7 +212,7 @@ export async function openProject(id: string, view?: View, outputId?: string | n
 export function startProject(project: Project, media: Record<string, Media | null>, view: View): void {
   revision = 0;
   quietly(() => load({
-    project, media, transcripts: words_of(media), view, outputId: project.outputs[0]?.id ?? null, clipId: null,
+    project, media, transcripts: words_of(media), view, outputId: project.outputs[0]?.id ?? null, clipId: null, itemId: null,
     sourceId: project.sources[0]?.media_id ?? null, panel: null, editedOn: null,
   }));
   changed = true;

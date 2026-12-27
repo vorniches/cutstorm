@@ -11,14 +11,14 @@ import time
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from starlette.background import BackgroundTask
 
-from . import clips_export, export_jobs, light, projects, renderer, silence, storage, timeline, ws
-from .ingest import transcribe_media, transcribe_tasks
-from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim
+from . import clips_export, cuts, export_jobs, light, live, projects, renderer, settings, silence, sound, storage, takes, timeline, ws
+from .ingest import add_picture, transcribe_media, transcribe_tasks
+from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim, Word
 from .projects import Output, Project
 from .routes_export import _encode_gif, plan_export, render_plan
 from .transcribe import probe
@@ -41,7 +41,7 @@ class SaveProject(BaseModel):
 
 def _measured(media_id: str, path: Path) -> dict:
     info = probe(path)
-    found = {"fps": [info.fps.numerator, info.fps.denominator] if info.fps else None, "has_audio": info.has_audio}
+    found = {"fps": [info.fps.numerator, info.fps.denominator] if info.fps else None, "has_audio": info.has_audio, "alpha": info.alpha}
     edit_meta(media_id, lambda d: d.update(probe=found))
     return found
 
@@ -56,10 +56,25 @@ def media_info(media_id: str) -> dict | None:
         "name": data.get("original_filename"),
         "is_audio_only": bool(data.get("is_audio_only")),
         "light": light.light_path(media_id).exists(),
+        "live": data.get("live"),
+        "picture": bool(data.get("picture")),
+        "alpha": False,
         **(data.get("probe") or _measured(media_id, path)),
         **{k: data.get(k) for k in ("duration", "width", "height", "language", "status", "percent", "error")},
+        "speech": _speech(data),
         "segments": data.get("segments") or [],
     }
+
+
+def _speech(data: dict) -> str | None:
+    """"found", "none_found", or None when nobody has listened to the end yet."""
+    if data.get("speech"):
+        return data["speech"]
+    if data.get("segments"):
+        return "found"
+    # Recognised before this was written down.
+    listened = data.get("status") == "done" and str(data.get("_cache_key", "")).startswith("{")
+    return "none_found" if listened else None
 
 
 def _load(project_id: str) -> Project:
@@ -94,10 +109,15 @@ def list_projects() -> list[dict]:
     return sorted(out, key=lambda x: x["updated_at"], reverse=True)
 
 
+def _media_of(project: Project) -> list[str]:
+    """The files of the clips and of what lies over them."""
+    return list(dict.fromkeys([*(s.media_id for s in project.sources), *(i.media_id for o in project.outputs for i in o.inserts)]))
+
+
 @router.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict:
     project = _load(project_id)
-    return {"project": project, "media": {s.media_id: media_info(s.media_id) for s in project.sources}}
+    return {"project": project, "media": {m: media_info(m) for m in _media_of(project)}}
 
 
 @router.put("/api/projects/{project_id}")
@@ -158,21 +178,27 @@ def delete_project(project_id: str) -> dict:
         delete_transcript(project_id, drop_video=True)
     projects.project_path(project_id).unlink(missing_ok=True)
     media, _tracks, _outputs = projects.references()
-    for s in project.sources:
-        if s.media_id not in media and projects.is_media_only(s.media_id):
-            entry = transcribe_tasks.pop(s.media_id, None)
+    for m in _media_of(project):
+        if m not in media and projects.is_media_only(m):
+            entry = transcribe_tasks.pop(m, None)
             if entry is not None:
                 entry[1]["v"] = True
-            projects.delete_media(s.media_id)
+            projects.delete_media(m)
     tracks = storage.referenced_extra_ids()
-    for t in [*(t for s in project.sources for t in s.linked_tracks), *(t for o in project.outputs for t in o.tracks)]:
-        path = storage.find_extra_audio(t.id)
-        if t.id not in tracks and path is not None:
+    for t in [*(i for s in project.sources for t in s.linked_tracks for i in (t.id, t.raw) if i and i != "source"), *(i for o in project.outputs for t in o.tracks for i in (t.id, t.raw) if i),
+              *(e.track_id for o in project.outputs for e in o.effects)]:
+        path = storage.find_extra_audio(t)
+        if t not in tracks and path is not None:
             path.unlink(missing_ok=True)
+            sound.forget(t)
     return {"ok": True}
 
 
 # ---------- media ----------
+
+
+# The longest part that is recognised without the filter.
+UNFILTERED_SEC = 60
 
 
 class Transcript(BaseModel):
@@ -182,6 +208,24 @@ class Transcript(BaseModel):
 class TranscribeMedia(BaseModel):
     language: str | None = None
     model: str | None = None
+    # What the recording should say. It is timed directly when the reader kept to it.
+    text: str | None = None
+    # Only this part of the file. Words outside of it stay as they are.
+    from_sec: float | None = Field(default=None, ge=0)
+    to_sec: float | None = Field(default=None, gt=0)
+    # Leave out what does not sound like speech. Without this, quiet or noisy words are found, and
+    # words that nobody said, so it can only be turned off for a short part.
+    filter_silence: bool = True
+
+    @model_validator(mode="after")
+    def _part(self):
+        if (self.from_sec is None) != (self.to_sec is None):
+            raise ValueError("send both from_sec and to_sec, or neither")
+        if self.from_sec is not None and self.to_sec - self.from_sec < 0.1:
+            raise ValueError("to_sec has to come after from_sec")
+        if not self.filter_silence and (self.from_sec is None or self.to_sec - self.from_sec > UNFILTERED_SEC):
+            raise ValueError(f"filter_silence can only be turned off for a part of at most {UNFILTERED_SEC} seconds: send from_sec and to_sec")
+        return self
 
 
 class Pauses(BaseModel):
@@ -196,10 +240,63 @@ class Pauses(BaseModel):
 @router.get("/api/media/{media_id}")
 def get_media(media_id: str) -> dict:
     validate_video_id(media_id)
-    info = media_info(media_id)
+    info = live.state(media_id) or media_info(media_id)
     if info is None:
         raise HTTPException(status_code=404, detail="video not found")
     return info
+
+
+@router.post("/api/pictures")
+def post_picture(file: UploadFile = File(...)) -> dict:
+    """Take in a picture to be shown over clips. Answers with the media."""
+    return get_media(add_picture(file))
+
+
+class Live(BaseModel):
+    """A page to draw, or without one the length and the words of a silent stand-in."""
+
+    name: str = Field(min_length=1, max_length=200)
+    page: str | None = None
+    values: dict = Field(default_factory=dict)
+    duration: float | None = None
+    words: list[Word] = Field(default_factory=list)
+
+
+@router.post("/api/live")
+def make_live(req: Live) -> dict:
+    """Make a media file. A page is drawn in the background: ask /api/media/<id> how far it is."""
+    if (req.page is None) == (req.duration is None):
+        raise HTTPException(status_code=422, detail="send either a page or a duration")
+    if req.page is not None:
+        return get_media(live.start(req.page, req.values, req.name))
+    try:
+        timing = live.Timing(duration=req.duration, words=req.words)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()[0]["msg"])
+    return get_media(live.make_silence(timing, req.name))
+
+
+class LiveValues(BaseModel):
+    values: dict
+
+
+@router.post("/api/media/{media_id}/live")
+def change_live(media_id: str, req: LiveValues) -> dict:
+    """Draw the page of this media again with some of its values changed. Answers with the new media."""
+    validate_video_id(media_id)
+    made = live.change(media_id, req.values)
+    if made is None:
+        raise HTTPException(status_code=404, detail="this file was not made from a page")
+    return get_media(made)
+
+
+@router.get("/api/live/{code}")
+def get_live_page(code: str) -> HTMLResponse:
+    """A page for an iframe of the editor, cut off from everything as it is when it is drawn."""
+    found = live.page_for_editor(code)
+    if found is None:
+        raise HTTPException(status_code=404, detail="no such page")
+    return HTMLResponse(found[0], headers=found[1])
 
 
 @router.get("/api/media/{media_id}/light")
@@ -234,9 +331,114 @@ def put_transcript(media_id: str, req: Transcript) -> dict:
 
 @router.post("/api/media/{media_id}/transcribe")
 async def post_transcribe(media_id: str, req: TranscribeMedia) -> dict:
-    """Progress and segments go over /ws/progress/<media_id>."""
+    """Progress and segments go over /ws/progress/<media_id>. When the `status` of the media is "done", its
+    `speech` says whether any was found."""
     validate_video_id(media_id)
-    return {"started": transcribe_media(media_id, req.language, req.model)}
+    part = None if req.from_sec is None else (req.from_sec, req.to_sec)
+    return {"started": transcribe_media(media_id, req.language, req.model, req.text, part, req.filter_silence)}
+
+
+@router.get("/api/media/{media_id}/cuts")
+def get_cuts(
+    media_id: str, first: float = Query(default=0, ge=0, alias="from"), last: float | None = Query(default=None, gt=0, alias="to"),
+    threshold: float = Query(default=0.2, ge=cuts.WEAKEST, le=1),
+) -> dict:
+    """Where the shots change: `at` and `frame` are those of the first frame of the new shot, `score` tells how large
+    the change is. Use `at` for in_sec, or for the out_sec of the shot before it. Dissolves are not found."""
+    validate_video_id(media_id)
+    data, path = projects.read_media(media_id), find_media_file(media_id)
+    if data is None or path is None or data.get("is_audio_only") or data.get("picture"):
+        raise HTTPException(status_code=404, detail="no such video")
+    last = float(data.get("duration") or 0) if last is None else last
+    if last - first > cuts.LONGEST:
+        raise HTTPException(status_code=422, detail=f"ask for at most {cuts.LONGEST} seconds at a time, with from and to")
+    return cuts.find(media_id, path, first, last, threshold)
+
+
+class Match(BaseModel):
+    """The words of a line, those of a recording, and moments of the line to find in it."""
+
+    line: list[Word]
+    recording: list[Word]
+    moments: list[float] = Field(default_factory=list)
+    # What the line should say.
+    text: str | None = Field(default=None, max_length=20000)
+    # The edges of the line, and the ones chosen in the recording. They go to each other.
+    edges: tuple[float, float] | None = None
+    into: tuple[float, float] | None = None
+
+
+@router.post("/api/match")
+def post_match(req: Match) -> list[dict]:
+    """Every reading of the line in the recording, in order."""
+    return takes.match(req.line, req.recording, req.moments, req.text, req.edges, req.into)
+
+
+# ---------- sound ----------
+
+
+def _sound_file(sound_id: str) -> Path:
+    """A media file, or a sound that was added to one."""
+    validate_video_id(sound_id)
+    path = storage.find_extra_audio(sound_id) or find_media_file(sound_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="file not found")
+    return path
+
+
+@router.get("/api/sound/{sound_id}")
+def get_sound(sound_id: str) -> dict:
+    """When somebody speaks in a file (`voice`), and its `loudness` in LUFS."""
+    path = _sound_file(sound_id)
+    return sound.about(path) if probe(path).has_audio else {"voice": [], "loudness": None}
+
+
+@router.get("/api/sound/{sound_id}/{number}")
+def get_sound_piece(sound_id: str, number: int) -> Response:
+    """Five seconds of a file, the first ones being number 0: 48 kHz, two channels, 16 bit, without a header."""
+    path = _sound_file(sound_id)
+    data = b""
+    if number >= 0 and probe(path).has_audio:
+        data = sound.decode(path, number * sound.PIECE, sound.PIECE).tobytes()
+    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.post("/api/sound/{sound_id}/clean")
+def post_clean(sound_id: str) -> dict:
+    """Make a cleaner recording of a voice: without rumble and noise, even in level, at -16 LUFS. It is as long as
+    the original and in time with it. Answers with the new sound. The original stays."""
+    path = _sound_file(sound_id)
+    info = probe(path)
+    if not info.has_audio:
+        raise HTTPException(status_code=422, detail="This file has no sound.")
+    made = hashlib.sha256(f"clean 1 {sound_id}".encode()).hexdigest()[:16]
+    if storage.find_extra_audio(made) is None:
+        part = storage.UPLOADS_DIR / f".incoming-clean-{made}-{time.time_ns()}"
+        try:
+            sound.clean(path, part)
+            part.replace(storage.UPLOADS_DIR / f"extra_{made}.flac")
+        finally:
+            part.unlink(missing_ok=True)
+    file = storage.find_extra_audio(made)
+    file.touch()  # its day of grace starts now
+    return {"extra_audio_id": made, "duration": probe(file).duration}
+
+
+class Microphone(BaseModel):
+    track: str
+
+
+@router.post("/api/media/{media_id}/microphone")
+def post_microphone(media_id: str, req: Microphone) -> dict:
+    """The `offset` of a sound recorded separately from this video."""
+    validate_video_id(media_id)
+    if not storage.EXTRA_ID_RE.match(req.track):
+        raise HTTPException(status_code=400, detail="invalid track id")
+    path, track = find_media_file(media_id), storage.find_extra_audio(req.track)
+    if path is None or track is None:
+        raise HTTPException(status_code=404, detail="file not found")
+    found = takes.offset_between(path, track) if probe(path).has_audio else None
+    return {"offset": 0.0, "sure": False} if found is None else {"offset": found[0], "sure": found[1]}
 
 
 @router.get("/api/media/{media_id}/loudness")
@@ -292,11 +494,19 @@ def _report(output_id: str, job: export_jobs.ExportJob, **change) -> None:
     ws.push(EXPORTS_CHANNEL, {"phase": "export", **record})
 
 
-def _signature(project: Project, output: Output) -> str:
+def _signature(project: Project, output: Output, watermark: bool) -> str:
     """Changes when a new export of the output would look or sound different."""
     used = {c.media_id for c in output.clips}
     words = [[s.model_dump() for s in _transcripts(project)(m)] for m in sorted(used)] if output.captions.enabled else []
-    data = output.model_dump(exclude={"name", "even_volume"})
+    data = output.model_dump(exclude={"name": True, "even_volume": True, "clips": {"__all__": {"takes": True, "line": True, "moves": {"__all__": {"check", "was"}}}},
+                                      "inserts": {"__all__": {"check": True, "name": True, "start": {"was"}, "end": {"was"}}},
+                                      "effects": {"__all__": {"check": True, "name": True, "at": {"was"}}}})
+    for t in data["tracks"]:
+        t.pop("key")
+        for end in ("start", "end"):
+            if isinstance(t[end], dict):
+                t[end].pop("was", None)
+    data["watermark"] = watermark
     data["sources"] = [s.model_dump() for s in project.sources if s.media_id in used]
     data["words"] = [words, [s.model_dump() for s in project.track_segments.get(output.captions.track, [])]]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -315,10 +525,10 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
     """The output as an export of one file, which has shorter ways to render it
     (a plain copy, a loop, audio only). None when it needs more than that."""
     clips = timeline.merged(output.clips)
-    if len(clips) != 1:
+    if len(clips) != 1 or output.inserts or output.effects or not output.plain_sound:
         return None
     clip, source = clips[0], project.source(clips[0].media_id)
-    if clip.frame is not None or clip.volume != 1.0 or (source.linked_tracks and clip.in_sec > 0):
+    if clip.frame is not None or clip.moves or clip.volume != 1.0 or project.fit_of(clip) or not source.plain_sound(clip.in_sec):
         return None
     captions = output.captions
     own = captions.track == "clips"
@@ -334,35 +544,43 @@ def one_file_request(project: Project, output: Output) -> ExportRequest | None:
             ExtraTrackRef(id=t.id, volume=t.volume, name=t.name, duration=t.duration)
             for t in [*source.linked_tracks, *output.tracks]
         ]),
-        watermark=output.watermark,
     )
 
 
-def _render(project: Project, output: Output, fmt: str, quality: str, render_url: str, job: export_jobs.ExportJob) -> None:
+def _render(project: Project, output: Output, fmt: str, quality: str, render_url: str, job: export_jobs.ExportJob, watermark: bool) -> None:
     oid = output.id
+    project, output = project.as_heard(output)
     _report(oid, job, state="running")
     last = -1
+    drafts = [m for m in dict.fromkeys(x.media_id for x in [*output.clips, *output.inserts]) if live.unfinished(m)]
+    # Drawing takes most of the time when there is something to draw.
+    drawing = 80 if drafts else 0
 
-    def on_progress(pct: int) -> None:
+    def on_progress(pct: int, stage: str | None = None) -> None:
         nonlocal last
+        pct = pct if stage else drawing + pct * (100 - drawing) // 100
         if pct != last:
             last = pct
-            _report(oid, job, percent=min(pct, 99))
+            _report(oid, job, percent=min(pct, 99), stage=stage)
 
     out = output_path(oid)
     part = out.with_name(f"{oid}.part.mp4")
     try:
+        for i, m in enumerate(drafts):
+            job.raise_if_cancelled()
+            live.finish(m, job, lambda pct, i=i: on_progress(drawing * (i * 100 + pct) // (100 * len(drafts)), "drawing live clips"))
         job.raise_if_cancelled()
         request = one_file_request(project, output)
-        if request is not None:
-            media = find_media_file(request.video_id)
-            if media is None:
-                raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
-            render_plan(plan_export(request, media), request, part, render_url, on_progress, job)
+        media = storage.find_export_file(request.video_id) if request else None
+        if request is not None and media is None:
+            raise clips_export.MissingMedia("The video is no longer on the server. Add it again.")
+        # What can be seen through needs the background laid under it.
+        if request is not None and not probe(media).alpha:
+            render_plan(plan_export(request, media), request, part, render_url, on_progress, job, watermark)
         elif output.loop:
-            raise ValueError("Loop works with a single clip. Turn it off, or leave one clip.")
+            raise ValueError("Loop works with a single clip that has no moves and nothing over it. Turn it off, or leave one clip.")
         else:
-            clips_export.render(project, output, _transcripts(project), part, render_url, on_progress, job)
+            clips_export.render(project, output, _transcripts(project), part, render_url, on_progress, job, watermark)
         if fmt == "gif":
             _encode_gif(part, gif_output_path(oid), quality, job)
         part.replace(out)
@@ -391,6 +609,7 @@ def start_exports(project_id: str, req: ExportOutputs, request: Request) -> list
     if any(not o.clips for o in chosen):
         raise HTTPException(status_code=422, detail="an output without clips cannot be exported")
     render_url = renderer.render_page_url(request.scope.get("server"))
+    watermark = settings.watermark()
     records = []
     for output in chosen:
         job = export_jobs.begin(output.id)
@@ -401,10 +620,10 @@ def start_exports(project_id: str, req: ExportOutputs, request: Request) -> list
                 "state": "queued", "percent": 0, "error": None, "revision": project.revision,
                 "queued_at": time.time(),
             }
-            _signatures[output.id] = _signature(project, output)
+            _signatures[output.id] = _signature(project, output, watermark)
         records.append(record)
         ws.push(EXPORTS_CHANNEL, {"phase": "export", **record})
-        job.submit(lambda o=output, j=job: _render(project, o, req.format, req.gif_quality, render_url, j))
+        job.submit(lambda o=output, j=job: _render(project, o, req.format, req.gif_quality, render_url, j, watermark))
     return records
 
 
@@ -425,9 +644,10 @@ def list_exports(project_id: str | None = None) -> list[dict]:
                         "percent": 100, "error": None, "bytes": stat.st_size, "finished_at": stat.st_mtime,
                     }
         found = {k: v for k, v in found.items() if v["project_id"] == project_id and k in {o.id for o in outputs}}
+        watermark = settings.watermark()
         for oid, record in found.items():
             if oid in _signatures:
-                stale = _signatures[oid] != _signature(project, project.output(oid))
+                stale = _signatures[oid] != _signature(project, project.output(oid), watermark)
             else:
                 stale = record["finished_at"] < project.updated_at
             found[oid] = {**record, "stale": stale}

@@ -5,10 +5,47 @@ from __future__ import annotations
 
 import functools
 import subprocess
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from . import frames
+from .transcribe import probe, sound_input
+
 ENCODE_AUDIO = ["-c:a", "aac", "-b:a", "192k"]
+
+
+@dataclass(frozen=True)
+class SourceSlice:
+    """How to read a part of a file. `sound` is an input of its own: the picture begins with a whole frame,
+    the sound exactly where it was asked to. Both are empty when the whole file is used."""
+    picture: str = ""
+    input: tuple[str, ...] = ()
+    sound: tuple[str, ...] = ()
+    length: float | None = None
+
+    def end(self, changed: bool) -> list[str]:
+        """Output options that end the export. "-shortest" can drop the last frames, so it is only for a length
+        that is not known here: that of the whole file, or of a slice that is `changed` by a loop or by cuts."""
+        return ["-shortest"] if self.length is None or changed else frames.lasting(self.length)
+
+
+def source_slice(path: Path, start: float, duration: float | None, fps: Fraction | int) -> SourceSlice:
+    """The part from the frame that is on screen at `start`, with as many frames as `timeline.place` counts."""
+    if start <= 0 and not duration:
+        return SourceSlice()
+    # A file without a steady rate keeps its own times, so its part ends by the clock.
+    steady = probe(path).fps == fps
+    steps = [f"fps={fps}:start_time=0"] if steady else []
+    length = None
+    if duration:
+        count = max(1, round(Fraction(duration) * fps))
+        steps.append(f"trim=end_frame={count}" if steady else f"trim=end={max(duration - 0.002, 0.001):.6f}")
+        length = float(count / fps) if steady else duration
+    at = ["-ss", f"{start:.6f}"] if start > 0 else []
+    until = frames.lasting(length) if length else []
+    return SourceSlice("".join(f"{step}," for step in steps), (*frames.seek(frames.on_screen(path, start)), "-i", str(path)),
+                       (*at, *until, *sound_input(path)), length)
 
 
 def loop_filters(

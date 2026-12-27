@@ -20,9 +20,10 @@ from playwright.async_api import async_playwright
 from .canvas import hex_to_ffmpeg_color
 from . import phones
 from .export_jobs import ExportJob
-from .ffmpeg_graph import audio_mix, loop_filters
+from .ffmpeg_graph import audio_mix, loop_filters, source_slice
 from .models import Canvas, Position, Segment, Size, Style
 from .overlay_timing import overlay_states
+from .transcribe import sound_input
 from .video_codec import h264_args
 
 log = logging.getLogger(__name__)
@@ -173,14 +174,17 @@ def _ffmpeg_cmd_video(
     `total_duration * fps`).
     """
     extras = list(extras or [])
-    pre = f"select='{select_expr}',setpts=N/FRAME_RATE/TB," if select_expr else ""
+    part = source_slice(source, trim_in, trim_duration, fps)
+    pre = part.picture
+    pre += f"select='{select_expr}',setpts=N/FRAME_RATE/TB," if select_expr else ""
     loop = loop_filters(trim_duration, loop_total_duration, fps)
     fit = canvas_filter or f"scale={target_w}:{target_h}"
     chain = f"[0:v]{pre}{fit}{',' + loop[0] if loop else ''}[bg]"
 
-    # Inputs: 0 the source, 1 the overlay PNG stream, then the extras in order.
+    # Inputs: 0 the source, 1 the overlay PNG stream, then the extras in order,
+    # and the source again for its sound when only a part of it is used.
     audio_chain, audio_args = audio_mix(
-        source=0 if source_has_audio else None,
+        source=None if not source_has_audio else 2 + len(extras) if part.sound else 0,
         source_volume=source_volume,
         extras=extras,
         first_extra=2,
@@ -192,11 +196,7 @@ def _ffmpeg_cmd_video(
     filter_complex = ";".join(filter(None, [chain, "[bg][1:v]overlay=format=auto[v]", audio_chain]))
 
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error"]
-    if trim_in > 0.0:
-        cmd += ["-ss", f"{trim_in:.3f}"]
-    if trim_duration is not None and trim_duration > 0.0:
-        cmd += ["-t", f"{trim_duration:.3f}"]
-    cmd += ["-i", str(source)]
+    cmd += part.input if part.sound else sound_input(source)
     cmd += [
         "-f", "image2pipe",
         "-framerate", str(fps),
@@ -208,14 +208,16 @@ def _ffmpeg_cmd_video(
         # padded by `apad` so a short tail is fine; capping early would
         # truncate them prematurely under non-loop mode too.
         if loop is None and trim_duration is not None and trim_duration > 0.0:
-            cmd += ["-t", f"{trim_duration:.3f}"]
-        cmd += ["-i", str(path)]
+            cmd += ["-t", f"{trim_duration:.6f}"]
+        cmd += sound_input(path)
+    if source_has_audio:
+        cmd += part.sound
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]",
         *h264_args(target_w, target_h, fps),
         *audio_args,
-        "-shortest",
+        *part.end(changed=bool(loop or select_expr)),
         str(out),
     ]
     return cmd
@@ -256,17 +258,17 @@ def _ffmpeg_cmd_audio_only(
     cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error",
            "-f", "lavfi", "-i", color_input]
     if trim_in > 0.0:
-        cmd += ["-ss", f"{trim_in:.3f}"]
+        cmd += ["-ss", f"{trim_in:.6f}"]
     if trim_duration is not None and trim_duration > 0.0:
-        cmd += ["-t", f"{trim_duration:.3f}"]
-    cmd += ["-i", str(audio),
+        cmd += ["-t", f"{trim_duration:.6f}"]
+    cmd += [*sound_input(audio),
             "-f", "image2pipe",
             "-framerate", str(fps),
             "-i", "pipe:0"]
     for path, _vol in extras:
         if trim_duration is not None and trim_duration > 0.0:
-            cmd += ["-t", f"{trim_duration:.3f}"]
-        cmd += ["-i", str(path)]
+            cmd += ["-t", f"{trim_duration:.6f}"]
+        cmd += sound_input(path)
     cmd += [
         "-filter_complex", filter_complex,
         "-map", "[v]",

@@ -30,5 +30,164 @@
     {"name": "wide into tall, left", "args": [[1920, 1080], [1080, 1920], "fill", 0, 50, 1], "rect": [0, 0, 3413.3333, 1920]},
     {"name": "wide into tall with bars", "args": [[1920, 1080], [1080, 1920], "fit", 50, 50, 1], "rect": [0, 656.25, 1080, 607.5]},
     {"name": "zoomed", "args": [[1080, 1920], [1080, 1920], "fill", 100, 0, 2], "rect": [-1080, 0, 2160, 3840]}
+  ],
+  "pinned": [
+    {"name": "within a clip and across a cut", "fps": [10, 1],
+     "clips": [
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 3},
+       {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 5, "out_sec": 7}],
+     "inserts": [
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1.5}, "end": {"clip": "a", "at": 2.5}},
+       {"id": "y", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 2.8}, "end": {"clip": "b", "at": 5.5}}],
+     "frames": [["x", 5, 10], ["y", 18, 7]],
+     "effects": [
+       {"id": "s", "track_id": "dddddddddddddddd", "at": {"clip": "b", "at": 6}, "lead": 0.25}],
+     "starts": [["s", 2.75]]},
+    {"name": "trimming cuts an insert, not its words", "fps": [10, 1],
+     "clips": [
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 2, "out_sec": 3},
+       {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 5, "out_sec": 5.2}],
+     "inserts": [
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1.5}, "end": {"clip": "a", "at": 2.5}},
+       {"id": "y", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 2.8}, "end": {"clip": "b", "at": 5.5}},
+       {"id": "z", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1.2}, "end": {"clip": "a", "at": 1.8}}],
+     "frames": [["x", 0, 5], ["y", 8, 4]],
+     "effects": [
+       {"id": "s", "track_id": "dddddddddddddddd", "at": {"clip": "a", "at": 1.5}, "lead": 0},
+       {"id": "t", "track_id": "dddddddddddddddd", "at": {"clip": "a", "at": 2}, "lead": 0}],
+     "starts": [["t", 0]]},
+    {"name": "next leaves no gap, the last one stays to the end", "fps": [10, 1],
+     "clips": [
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 3},
+       {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 5, "out_sec": 7}],
+     "inserts": [
+       {"id": "y", "media_id": "cccccccccccccccc", "start": {"clip": "b", "at": 5.5}, "end": "next"},
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1.55}, "end": "next"}],
+     "frames": [["x", 6, 19], ["y", 25, 15]],
+     "effects": [],
+     "starts": []},
+    {"name": "a length counts from the start", "fps": [10, 1],
+     "clips": [
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 3},
+       {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 5, "out_sec": 7}],
+     "inserts": [
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 2.5}, "end": 1.2},
+       {"id": "y", "media_id": "cccccccccccccccc", "start": {"clip": "b", "at": 4.8}, "end": 0.5},
+       {"id": "z", "media_id": "cccccccccccccccc", "start": {"clip": "b", "at": 7.5}, "end": 1}],
+     "frames": [["x", 15, 12], ["y", 20, 3]],
+     "effects": [],
+     "starts": []},
+    {"name": "the clip it ended in was moved to the front", "fps": [10, 1],
+     "clips": [
+       {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 5, "out_sec": 7},
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 3}],
+     "inserts": [
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 2}, "end": {"clip": "b", "at": 6}}],
+     "frames": [["x", 30, 10]],
+     "effects": [
+       {"id": "s", "track_id": "dddddddddddddddd", "at": {"clip": "b", "at": 5}, "lead": 0.4}],
+     "starts": [["s", -0.4]]},
+    {"name": "the clip it ended in is gone", "fps": [10, 1],
+     "clips": [
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 3}],
+     "inserts": [
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 2}, "end": {"clip": "b", "at": 6}},
+       {"id": "y", "media_id": "cccccccccccccccc", "start": {"clip": "b", "at": 5}, "end": {"clip": "a", "at": 2}}],
+     "frames": [["x", 10, 10]],
+     "effects": [
+       {"id": "s", "track_id": "dddddddddddddddd", "at": {"clip": "b", "at": 6}, "lead": 0}],
+     "starts": []},
+    {"name": "a later one lies on top, wherever it is in the list", "fps": [10, 1],
+     "clips": [
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 3},
+       {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 5, "out_sec": 7}],
+     "inserts": [
+       {"id": "y", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 2}, "end": {"clip": "a", "at": 2.5}},
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1}, "end": {"clip": "b", "at": 6}}],
+     "frames": [["x", 0, 30], ["y", 10, 5]],
+     "effects": [],
+     "starts": []},
+    {"name": "a split changes nothing", "fps": [10, 1],
+     "clips": [
+       {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 2},
+       {"id": "a2", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 2, "out_sec": 3},
+       {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 5, "out_sec": 7}],
+     "inserts": [
+       {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1.5}, "end": {"clip": "a2", "at": 2.5}},
+       {"id": "y", "media_id": "cccccccccccccccc", "start": {"clip": "a2", "at": 2.8}, "end": {"clip": "b", "at": 5.5}}],
+     "frames": [["x", 5, 10], ["y", 18, 7]],
+     "effects": [
+       {"id": "s", "track_id": "dddddddddddddddd", "at": {"clip": "a2", "at": 2.25}, "lead": 0}],
+     "starts": [["s", 1.25]]}
+  ],
+  "sound": [
+    {"name": "music from a word to a word, under two clips", "fps": [30, 1], "source_volume": 1,
+     "clips": [{"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 10, "out_sec": 20}, {"id": "b", "media_id": "bbbbbbbbbbbbbbbb", "in_sec": 0, "out_sec": 10}],
+     "sources": [{"media_id": "aaaaaaaaaaaaaaaa"}, {"media_id": "bbbbbbbbbbbbbbbb", "volume": 0, "linked_tracks": [{"id": "cccccccccccccccc", "offset": 1.5}]}],
+     "tracks": [{"id": "dddddddddddddddd", "role": "music", "duration": 100, "start": {"clip": "a", "at": 12}, "end": {"clip": "b", "at": 5}},
+                {"id": "eeeeeeeeeeeeeeee", "duration": 6, "start": 3, "in_sec": 2},
+                {"id": "ffffffffffffffff", "role": "voice", "duration": 3, "start": 16, "in_sec": 1},
+                {"id": "1111111111111111", "duration": 3, "loop": true, "start": {"clip": "gone", "at": 4}, "end": {"clip": "gone", "at": 9}}],
+     "spoken": {"aaaaaaaaaaaaaaaa": [[8, 11], [12, 13.5], [19, 25]], "cccccccccccccccc": [[1, 3], [6, 7]], "bbbbbbbbbbbbbbbb": [[0, 10]], "ffffffffffffffff": [[0, 1.5], [2, 3]]},
+     "words": [{"start": 0.5, "end": 1.5, "text": "one two", "words": [{"start": 0.5, "end": 0.9, "text": "one"}, {"start": 1.1, "end": 1.5, "text": "two"}]},
+               {"start": 2.5, "end": 3.5, "text": "three"}, {"start": 3.5, "end": 4, "text": "four"}],
+     "captions": {"ffffffffffffffff": [[16, 16.5, "two"], [17.5, 18, "three"]]},
+     "heard": [["dddddddddddddddd", 2, 15], ["eeeeeeeeeeeeeeee", 3, 7], ["ffffffffffffffff", 16, 18], ["1111111111111111", 0, 20]],
+     "voice": [[0, 1], [2, 3.5], [9, 10], [10, 11.5], [14.5, 15.5], [16, 16.5], [17, 18]],
+     "depth": 12,
+     "corners": [[-0.3, 0], [0, -12], [1.4, -12], [1.85, -6], [2, -12], [3.9, -12], [4.8, 0], [8.7, 0], [9, -12], [11.9, -12], [12.8, 0], [14.2, 0], [14.5, -12],
+                 [15.9, -12], [15.975, -11], [16, -12], [16.9, -12], [16.975, -11], [17, -12], [18.4, -12], [19.3, 0]]},
+    {"name": "a silent clip is no voice", "fps": [25, 1], "source_volume": 0,
+     "clips": [{"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 4}],
+     "sources": [{"media_id": "aaaaaaaaaaaaaaaa"}], "tracks": [{"id": "dddddddddddddddd"}], "spoken": {"aaaaaaaaaaaaaaaa": [[0, 4]]},
+     "words": [{"start": 1, "end": 9, "text": "as it is"}], "captions": {"dddddddddddddddd": [[1, 9, "as it is"]]},
+     "heard": [["dddddddddddddddd", 0, 4]], "voice": [], "depth": 12, "corners": []}
+  ],
+  "region": [
+    {"name": "as it is", "fit": {"x": 0, "y": 0, "scale": 1}, "size": [1920, 1080], "rect": [0, 0, 1920, 1080], "real": [0, 0, 1920, 1080], "seen": [0, 0, 1, 1]},
+    {"name": "twice as large, to the right", "fit": {"x": 0.25, "y": 0, "scale": 2}, "size": [1920, 1080], "rect": [0, 0, 1920, 1080],
+     "real": [-480, -540, 3840, 2160], "seen": [0.125, 0.25, 0.5, 0.5]},
+    {"name": "smaller and lower, in a zoomed frame", "fit": {"x": 0, "y": 0.1, "scale": 0.5}, "size": [1920, 1080], "rect": [-100, 0, 2000, 1000],
+     "real": [400, 350, 1000, 500], "seen": [-0.5, -0.7, 2, 2]}
+  ],
+  "laid": [
+    {"name": "a page fits into a wide frame", "args": [[1000, 2000], [1920, 1080], "fit", 50, 50, 1], "rect": [690, 0, 540, 1080]},
+    {"name": "fills it, seen from the top", "args": [[1000, 2000], [1920, 1080], "fill", 50, 0, 1], "rect": [0, 0, 1920, 3840]},
+    {"name": "small in the corner", "args": [[1920, 1080], [1920, 1080], "fit", 100, 0, 0.25], "rect": [1440, 0, 480, 270]}
+  ],
+  "camera": [
+    {"name": "stays, moves and stays", "size": [1920, 1080], "target": [1920, 1080],
+     "clip": {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 10, "frame": null, "moves": [
+       {"id": "m", "at": 2, "duration": 1, "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 100, "zoom": 2}}]},
+     "at": [[0, [0, 0, 1920, 1080]], [2, [0, 0, 1920, 1080]], [2.5, [0, -540, 2880, 1620]], [3, [0, -1080, 3840, 2160]], [9, [0, -1080, 3840, 2160]]]},
+    {"name": "the next one starts from where the last one is", "size": [1000, 1000], "target": [1000, 1000],
+     "clip": {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 0, "out_sec": 10, "frame": null, "moves": [
+       {"id": "n", "at": 3, "duration": 0, "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 1}},
+       {"id": "m", "at": 2, "duration": 2, "curve": "smooth", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 2}},
+       {"id": "o", "at": 2.5, "duration": 0.2, "curve": "out", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 4}}]},
+     "at": [[2.4999, [0, 0, 1103.43, 1103.43]], [2.6, [0, 0, 3637.94, 3637.94]], [2.99, [0, 0, 4000, 4000]], [3, [0, 0, 1000, 1000]]]},
+    {"name": "until the next one, and until the end", "size": [1000, 1000], "target": [1000, 1000],
+     "clip": {"id": "a", "media_id": "aaaaaaaaaaaaaaaa", "in_sec": 1, "out_sec": 9, "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 1}, "moves": [
+       {"id": "m", "at": 0, "duration": "next", "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 2}},
+       {"id": "n", "at": 4, "duration": "next", "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 3}},
+       {"id": "o", "at": 12, "duration": 1, "curve": "linear", "frame": {"mode": "fill", "x": 0, "y": 0, "zoom": 8}}]},
+     "at": [[1, [0, 0, 1250, 1250]], [4, [0, 0, 2000, 2000]], [6.5, [0, 0, 2500, 2500]], [9, [0, 0, 3000, 3000]]]}
+  ],
+  "poses": [
+    {"name": "flies in and fades out, outside of its two ends", "clip": [0, 3], "fps": [10, 1], "target": [1000, 500], "rect": [250, 100, 500, 300],
+     "insert": {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 1}, "end": {"clip": "a", "at": 2},
+       "enter": {"kind": "fly", "duration": 0.3, "side": "left"}, "leave": {"kind": "fade", "duration": 0.4}},
+     "span": [7, 17],
+     "at": [[7, [-66.406, 100, 500, 300], 1, 0.578125], [9, [238.281, 100, 500, 300], 1, 0.984375], [10, [250, 100, 500, 300], 1, 1], [19, [250, 100, 500, 300], 1, 1],
+       [20, [250, 100, 500, 300], 0.8, 0.8], [23, [250, 100, 500, 300], 0.2, 0.2]]},
+    {"name": "no room before the first frame and after the last", "clip": [0, 1], "fps": [10, 1], "target": [1000, 500], "rect": [0, 0, 1000, 500],
+     "insert": {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 0.1}, "end": "next",
+       "enter": {"kind": "zoom", "duration": 0.3}, "leave": {"kind": "fly", "duration": 0.4}},
+     "span": [0, 10],
+     "at": [[0, [3.125, 1.5625, 993.75, 496.875], 0.984375, 0.984375], [1, [0, 0, 1000, 500], 1, 1], [9, [0, 0, 1000, 500], 1, 1]]},
+    {"name": "grows while it is seen", "clip": [0, 1.1], "fps": [10, 1], "target": [1000, 500], "rect": [0, 0, 1000, 500],
+     "insert": {"id": "x", "media_id": "cccccccccccccccc", "start": {"clip": "a", "at": 0}, "end": "next", "push": 0.2},
+     "span": [0, 11],
+     "at": [[0, [0, 0, 1000, 500], 1, 1], [5, [-50, -25, 1100, 550], 1, 1], [10, [-100, -50, 1200, 600], 1, 1]]}
   ]
 }

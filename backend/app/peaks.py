@@ -15,20 +15,21 @@ from pathlib import Path
 
 import numpy as np
 
+from .transcribe import sound_input
+
 log = logging.getLogger(__name__)
 
 SAMPLE_RATE = 8000
 
 
-def compute_peaks(source: Path, bins: int) -> list[float]:
-    """Return `bins` peak magnitudes in [0, 1] from the source's audio track."""
-    if bins <= 0:
-        return []
+def decode_mono(source: Path) -> np.ndarray:
+    """The sound of a file from its very start: one channel, SAMPLE_RATE, 16 bit."""
     cmd = [
         "ffmpeg",
         "-v", "error", "-nostdin",
-        "-i", str(source),
+        *sound_input(source),
         "-vn",
+        "-af", "aresample=async=1:first_pts=0",
         "-ac", "1",
         "-ar", str(SAMPLE_RATE),
         "-f", "s16le",
@@ -39,7 +40,14 @@ def compute_peaks(source: Path, bins: int) -> list[float]:
         raise RuntimeError(
             f"ffmpeg peaks exit={proc.returncode}: {proc.stderr.decode('utf-8', 'replace')[-300:]}"
         )
-    pcm = np.abs(np.frombuffer(proc.stdout, dtype="<i2").astype(np.int32))
+    return np.frombuffer(proc.stdout, dtype="<i2")
+
+
+def compute_peaks(source: Path, bins: int) -> list[float]:
+    """Return `bins` peak magnitudes in [0, 1] from the source's audio track."""
+    if bins <= 0:
+        return []
+    pcm = np.abs(decode_mono(source).astype(np.int32))
     if len(pcm) == 0:
         return [0.0] * bins
     # Each bin starts at its share of the samples and ends where the next one starts.

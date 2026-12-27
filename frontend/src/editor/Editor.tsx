@@ -1,19 +1,31 @@
 import { useEffect, useState } from "react";
 import logoUrl from "../assets/lockup.png";
-import { currentOutput, edit, editOutput, redo, set, undo, useEditor, type Panel, type View } from "../project/store";
+import { usePlayer } from "../project/player";
+import { currentOutput, edit, editOutput, hasLive, redo, set, undo, useEditor, type Panel, type View } from "../project/store";
+import { followExports } from "../project/exports";
+import { followRedraws } from "../project/live";
 import { editHere } from "../project/save";
 import { report } from "../project/store";
 import { go, goHome } from "./actions";
 import { Exports } from "./Exports";
 import { Help, useKeys } from "./Keys";
 import { CaptionsPanel, closePanel, FramePanel, PausesPanel, SoundPanel } from "./Panels";
-import { Stage, Transport } from "./Stage";
+import { InsertsPanel } from "./Inserts";
+import { FitPanel } from "./Fit";
+import { SettingsPanel } from "./Live";
+import { SettingsButton } from "./Settings";
+import { Stage, usePlaced } from "./Stage";
+import { Transport } from "./Transport";
 import { CutStrip, EditStrip, EditTools, MarkButton, OutputList, SourceTabs, Tiles, Uploads, useMarking } from "./Views";
+import { TakesPanel } from "./Takes";
 import { EditWords, PickWords } from "./Words";
 import { Choice, Icon, useWide } from "./ui";
 
-const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", pauses: "Pauses" };
+const TITLES: Record<NonNullable<Panel>, string> = { words: "Words", captions: "Captions", frame: "Frame", sound: "Sound", takes: "Takes", inserts: "Inserts", settings: "Page", pauses: "Pauses", fit: "Fit to the frame" };
 const VIEWS = [["cut", "Cut"], ["join", "Join"], ["edit", "Edit"]] as const;
+const VIEW_ICONS = { cut: "cut", join: "join", edit: "strip" };
+
+const touch = matchMedia("(pointer: coarse)").matches;
 
 function useHistory(): [boolean, boolean] {
   const read = (): [boolean, boolean] => {
@@ -27,10 +39,15 @@ function useHistory(): [boolean, boolean] {
 
 function PanelBody({ panel }: { panel: NonNullable<Panel> }) {
   const view = useEditor((s) => s.view);
+  const placed = usePlaced();
   if (panel === "words") return view === "cut" ? <PickWords /> : <EditWords />;
   if (panel === "captions") return <CaptionsPanel />;
   if (panel === "frame") return <FramePanel />;
   if (panel === "sound") return <SoundPanel />;
+  if (panel === "takes") return <TakesPanel />;
+  if (panel === "inserts") return <InsertsPanel placed={placed} />;
+  if (panel === "settings") return <SettingsPanel />;
+  if (panel === "fit") return <FitPanel />;
   return <PausesPanel />;
 }
 
@@ -52,6 +69,8 @@ function EditedElsewhere() {
 
 export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   const wide = useWide();
+  // Under a finger the strip moves and the playhead stays.
+  const centred = !wide || touch;
   const { view, saving, panel, editedOn } = useEditor();
   const name = useEditor((s) => s.project!.name);
   const output = useEditor(currentOutput);
@@ -59,16 +78,23 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
   const marking = useMarking();
   const [folded, setFolded] = useState(false);
   useKeys(marking);
+  const id = useEditor((s) => s.project!.id);
+  useEffect(() => followExports(id), [id]);
+  useEffect(() => followRedraws(id), [id]);
+  const live = useEditor(hasLive);
+  const full = usePlayer((s) => s.full);
 
   // The panels of a wide window are tabs: one is always open.
-  const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound"];
+  const tabs: NonNullable<Panel>[] = view === "cut" ? ["words"] : ["words", "captions", "frame", "sound", "inserts", "takes", ...(live ? ["settings" as const] : [])];
   useEffect(() => {
     if (wide && (view === "edit" || view === "join") && !panel) set({ panel: "words" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wide, view]);
-  const tab = panel && (tabs.includes(panel) || panel === "pauses") ? panel : "words";
+  const tab = panel && (tabs.includes(panel) || panel === "pauses" || panel === "fit") ? panel : "words";
   const shown = wide ? (view === "export" ? null : tab) : panel;
   const openOutput = (id: string) => go("edit", { outputId: id });
+
+  const pages = <Choice id="view" value={view === "export" ? null : view as "cut"} options={VIEWS} icons={wide ? VIEW_ICONS : undefined} onChange={(v) => go(v as View)} />;
 
   return (
     <div className={`editor ${wide ? "wide" : "narrow"} view-${view}${editedOn ? " readonly" : ""}`} data-testid="editor" data-view={view}>
@@ -77,12 +103,13 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
           {wide ? <img src={logoUrl} alt="Cut/Storm" height={26} /> : <Icon name="back" />}
         </button>
         {wide && <input className="project-name" value={name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label="Project name" data-testid="project-name" />}
-        <Choice id="view" value={view === "export" ? null : view as "cut"} options={VIEWS} onChange={(v) => go(v as View)} />
+        {!wide && pages}
         <button type="button" className="icon" onClick={undo} disabled={!canUndo || !!editedOn} aria-label="Undo" data-testid="undo"><Icon name="undo" /></button>
         <button type="button" className="icon" onClick={redo} disabled={!canRedo || !!editedOn} aria-label="Redo" data-testid="redo"><Icon name="redo" /></button>
         {wide && <>
           <span className={`saving ${saving}`} data-testid="saving" data-state={saving}>{saving === "offline" ? "Not saved, trying again" : saving === "saving" ? "Saving" : "Saved"}</span>
           <Help />
+          <SettingsButton />
           {onPhones && <button type="button" onClick={onPhones} data-testid="phone-button"><Icon name="phone" size={18} />Phone</button>}
         </>}
         <button type="button" className="primary" onClick={() => go("export")} data-testid="go-export">Export</button>
@@ -90,7 +117,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
       <EditedElsewhere />
       {!wide && saving === "offline" && <div className="banner warn" data-testid="saving" data-state={saving}>No connection to the computer. Your changes are kept here.</div>}
 
-      {view === "export" ? <Exports chosen={null} /> : <>
+      {view === "export" ? <Exports /> : <>
         {wide && (
           <aside className="left">
             <Uploads />
@@ -99,7 +126,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
             <OutputList onOpen={openOutput} />
           </aside>
         )}
-        <section className="centre">
+        <section className={`centre${full ? " full" : ""}`}>
           {!wide && <Uploads />}
           <Stage />
           <Transport />
@@ -107,7 +134,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
 
         <section className="below">
           {view === "cut" && <>
-            <CutStrip open={marking.open} />
+            <CutStrip open={marking.open} centred={centred} />
             {!wide && <div className="scroll"><SourceTabs /><OutputList onOpen={openOutput} /></div>}
             <div className="cut-actions">
               {!wide && <button type="button" className="big" onClick={() => set({ panel: "words" })} data-testid="open-words"><Icon name="words" />Words</button>}
@@ -119,7 +146,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
             {wide && <div className="tool-row"><EditTools panels={false} />
               <button type="button" className={`icon fold${folded ? " folded" : ""}`} onClick={() => setFolded(!folded)} aria-label={folded ? "Show the sound" : "Hide the sound"} data-testid="fold-sound"><Icon name="fold" /></button>
             </div>}
-            <EditStrip centred={!wide} showSound={wide && !folded} />
+            <EditStrip centred={centred} showSound={wide && !folded} />
             {!wide && <EditTools panels />}
           </>}
         </section>
@@ -133,7 +160,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
             ) : (
               <header><h2>{TITLES[shown]}</h2><button type="button" className="icon" onClick={closePanel} aria-label="Done" data-testid="close-panel"><Icon name="check" /></button></header>
             )}
-            {shown === "pauses" && wide && <h2>Pauses</h2>}
+            {(shown === "pauses" || shown === "fit") && wide && <h2>{TITLES[shown]}</h2>}
             <fieldset className="panel-body" disabled={!!editedOn}>
               {wide && shown !== "words" && output && <OutputName id={output.id} name={output.name} />}
               <PanelBody panel={shown} />
@@ -141,6 +168,7 @@ export function Editor({ onPhones }: { onPhones: (() => void) | null }) {
           </aside>
         )}
       </>}
+      {wide && <nav className="pages">{pages}</nav>}
     </div>
   );
 }
