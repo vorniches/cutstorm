@@ -18,9 +18,15 @@ for (const view of ["cut", "edit"]) {
     await expect(page.locator(".strip.centred")).toBeVisible();
     const box = (await page.locator(".strip-scroll").boundingBox())!;
     const { cdp } = await finger(page);
-    await cdp.send("Input.synthesizeScrollGesture", {
-      x: 330, y: Math.round(box.y + box.height / 2), xDistance: -160, speed: 1600, preventFling: false, gestureSourceType: "touch",
-    });
+    // Move by move: on Linux, Chromium's own scroll gesture ends without having moved.
+    // The times are given, so that the finger is as fast on a slow computer: 1600 pixels a second.
+    const y = Math.round(box.y + box.height / 2);
+    const begun = Date.now() / 1000 - 0.2;
+    const send = (type: "touchStart" | "touchMove" | "touchEnd", step: number) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 330 - 16 * step, y }], timestamp: begun + step / 100 });
+    await send("touchStart", 0);
+    for (let step = 1; step <= 10; step++) await send("touchMove", step);
+    await send("touchEnd", 10);
     await page.waitForTimeout(900);
     const rested = await left(page);
     // The finger went 160.
