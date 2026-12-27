@@ -45,7 +45,7 @@ def guide(text):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>How an AI agent makes a video with Cut/Storm: the API step by step</title>
-<meta name="description" content="From a script to a finished video, or from a link to a clip: every step of the Cut/Storm API with its request and its answer.">
+<meta name="description" content="From an idea to a finished video, or from a link to a clip: every step of the Cut/Storm API with its request and its answer.">
 <link rel="canonical" href="{BASE}/agents/"><link rel="alternate" type="text/markdown" href="{BASE}/agents.md">
 <link rel="icon" href="../media/icon-32.png"><link rel="stylesheet" href="../style.css"></head>
 <body><main class="doc"><a href="../"><img src="../media/logo-dark.png" alt="Cut/Storm" width="240" height="40"></a>

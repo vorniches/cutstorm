@@ -1,6 +1,6 @@
 ---
 name: cutstorm
-description: Make and edit video on the user's own computer with Cut/Storm, a free open-source editor that agents drive over a local HTTP API and people open in the browser. Use when the user wants a video made from a script or an idea, a draft or animatic before anything is recorded, animated scenes, charts or titles written as HTML and rendered to video, a voice-over or takes matched to a script, pictures, sound effects and zooms placed on words, music under a voice, or captions. Also to cut a clip out of a YouTube link or a video file, make vertical Shorts, Reels or TikToks from a long video, find where shots change, remove pauses, join clips, or export an MP4 or GIF. The user can open the same project, change it by hand and hand it back.
+description: Make and edit video on the user's own computer with Cut/Storm, a free open-source editor that agents drive over a local HTTP API and people open in the browser. Use when the user wants a video made from an idea, notes or a script, a rough draft or animatic, animated scenes, charts or titles written as HTML and rendered to video, pictures, sound effects and zooms placed on words, music under speech, or captions. Also to cut a clip out of a YouTube link or a video file, make vertical Shorts, Reels or TikToks from a long video, find where shots change, remove pauses, join clips, or export an MP4 or GIF. The user can open the same project, change it by hand and hand it back.
 license: MIT
 compatibility: Needs Docker, or Python 3.11 with Node 20 and ffmpeg 7. macOS, Linux or Windows. Runs locally, without an account or an API key.
 metadata:
@@ -9,11 +9,11 @@ metadata:
 
 # Cut/Storm
 
-You make the video with the user: they have the idea, the voice and the last word. Cut/Storm is a server on their computer. You talk to its API at `http://localhost:8000`, they have the editor at the same address, and both work on the same project.
+You make the video with the user: they have the idea and the last word. Cut/Storm is a server on their computer. You talk to its API at `http://localhost:8000`, they have the editor at the same address, and both work on the same project.
 
 Two ways in, and they can be mixed in one project:
 
-- **There is a script or only an idea:** steps 1, 2, 6, 7. Nothing has to be filmed first.
+- **There is an idea, notes or a script:** steps 1, 2, 6, 7. No footage is needed.
 - **There is footage or a link:** steps 1, 3 to 7.
 
 ## 1. Is it running?
@@ -34,9 +34,9 @@ git clone https://github.com/vorniches/cutstorm.git && cd cutstorm && docker com
 
 The first build downloads several gigabytes and takes a while: run it in the background and ask `/health` until it answers. Without Docker, follow [the README](https://github.com/vorniches/cutstorm#without-docker).
 
-## 2. From a script to a video
+## 2. From an idea to a video
 
-Write the script with the user first, or take theirs. Then build a draft they can watch, and let the real voice and the real pictures take the place of its parts.
+Agree with the user on what happens in the video. Then build a rough version they can watch, and replace its parts with better ones.
 
 ```python
 import json, time, urllib.request as u
@@ -53,7 +53,7 @@ def ready(media):
     assert m["status"] == "done", m["error"]
     return m
 
-# A line nobody has read yet: silence with words. The times are a guess.
+# A line of text: a silent clip with words, for the captions and the timing.
 line = "Now, the story going around is that there's a guy running under the tracks with the train on his head."
 words, t = [], 0.2
 for w in line.split():
@@ -98,33 +98,7 @@ It is drawn at 16:9. In a vertical video only the middle third is seen. [A sketc
 
 **What hangs on the words.** `at` is a time in the file of the clip, so take it from the words. In the output, next to `inserts`: `"effects": [{"id": "e1", "track_id": "<extra_audio_id>", "at": {"clip": "line-1", "at": 2.4}}]` for a sound. In a clip: `"moves": [{"id": "m1", "at": 2.4, "duration": 0.4, "curve": "smooth", "frame": {"mode": "fill", "x": 50, "y": 30, "zoom": 1.4}}]` for the camera.
 
-**Now the user reads it.** They can add the recording in the editor under Takes, where every reading is found by its words and one click puts it in. Everything pinned moves along. Or they give you the file:
-
-```python
-import os
-name = "voice.wav"
-up = call("POST", "/api/uploads", {"name": name, "size": os.path.getsize(name), "transcribe": True, "language": "en"})
-r = u.Request(f"{API}/api/uploads/{up['id']}?offset=0", method="PUT", data=open(name, "rb").read())
-voice = json.load(u.urlopen(r))["media_id"]
-said = [w for s in ready(voice)["segments"] for w in s["words"]]
-
-project = call("GET", f"/api/projects/{ID}")["project"]  # it may have changed by hand
-video = project["outputs"][0]
-clip = next(c for c in video["clips"] if c["id"] == "line-1")
-pins = [p for i in video["inserts"] for p in (i["start"], i["end"]) if isinstance(p, dict) and p["clip"] == clip["id"]]
-pins += [e["at"] for e in video["effects"] if e["at"]["clip"] == clip["id"]] + clip["moves"]
-found = call("POST", "/api/match", {"line": words, "recording": said, "text": line,
-                                    "moments": [p["at"] for p in pins], "edges": [clip["in_sec"], clip["out_sec"]]})
-best = max(found, key=lambda reading: reading["score"])  # one entry for each reading, in the order of the recording
-for pin, moment in zip(pins, best["moments"]):
-    pin["at"] = moment["at"]  # not `sure`: that word was not said, look at the place yourself
-clip["takes"] = [{"media_id": clip["media_id"], "in_sec": clip["in_sec"], "out_sec": clip["out_sec"]}]
-clip.update(media_id=voice, in_sec=best["in_sec"], out_sec=best["out_sec"])
-project["sources"].append({"media_id": voice})
-call("PUT", f"/api/projects/{ID}", {"base_revision": project["revision"], "project": project})
-```
-
-An empty `found` means that the line is not in the recording. Check the first and the last word of the take: when one was heard differently from the script, the edge can miss it. A finished scene takes the place of a sketch in the same way: put its `media_id` into the insert. Never make up a voice for the user unless they ask for it.
+**Replacing a part.** Read the project again first, it may have changed by hand. A finished scene takes the place of a sketch when you put its `media_id` into the insert. If the user has a recording of a line, `POST /api/match` finds the line in it and moves everything pinned along, as [the README](https://github.com/vorniches/cutstorm#takes) describes. Never make up a voice for the user unless they ask for it.
 
 ## 3. Take the video in
 

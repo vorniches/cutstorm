@@ -1,5 +1,14 @@
 {
-  "ask": "Make a video about a guy\nwho wears a train as a hat.",
+  "ask": "Cut out the part where a guy\nwears a train as a hat.",
   "mark": "Now remove the watermark.",
-  "speed": 22
+  "speed": 22,
+  "duration": 52.0,
+  "part": [11.8, 19.3],
+  "cuts": [5.3, 9.0, 11.8, 15.7, 19.3, 22.9, 26.8, 31.2, 32.7, 39.6, 47.4],
+  "log": [
+    [0.3, "POST /api/projects", "fallout.mp4, 52 s"],
+    [2, "GET /api/media/3a46c4105d2a387f/cuts", "11 cuts"],
+    [4, "GET /api/projects/3a46c4105d2a387f", "\"with the train on his head\""],
+    [5.3, "PUT /api/projects/3a46c4105d2a387f", "11.8 to 19.3"]
+  ]
 }

@@ -1,6 +1,6 @@
 # Cut/Storm for agents
 
-How to make a video without opening the editor. This page goes from a link to a finished clip: take the video in, find the edges, make the clip, export, download. To begin with a script instead, before anything is recorded, see [From a script](#from-a-script). Every step is one request. The address below is that of a server on the same computer.
+How to make a video without opening the editor. This page goes from a link to a finished clip: take the video in, find the edges, make the clip, export, download. To begin without footage, see [From an idea](#from-an-idea). Every step is one request. The address below is that of a server on the same computer.
 
 The person can open the project at any time under `http://localhost:8000/?project=<id>` and go on from there. The [README](../README.md#projects-api) describes everything else a project can hold.
 
@@ -131,9 +131,9 @@ Noise and music can hide words. Send a short part again without the filter that 
 - While the file is still `pending`, a part is refused with 409.
 - After such a request `speech` tells about all words the file has now.
 
-## From a script
+## From an idea
 
-A video can begin before anything is recorded. A line nobody has read yet is silence with words, ready at once:
+A video can begin without footage. A line of text is a silent clip with words, ready at once:
 
 ```bash
 curl -s http://localhost:8000/api/live -H 'Content-Type: application/json' \
@@ -148,19 +148,6 @@ The same request with a `page`, one HTML file, draws an animated scene. Both ans
 | scenes, pictures, videos | `inserts` of the output | `start` and `end`, each `{"clip", "at"}` |
 | sound effects | `effects` of the output | `at`, a `{"clip", "at"}` |
 | camera moves | `moves` of the clip | `at`, in seconds |
-
-When the line has been read, `POST /api/match` finds it in the recording and tells where every pinned moment has gone:
-
-```bash
-curl -s http://localhost:8000/api/match -H 'Content-Type: application/json' \
-  -d '{"line": [...], "recording": [...], "moments": [0.55], "edges": [0, 1.2]}'
-```
-
-```json
-[{"in_sec": 41.1, "out_sec": 42.2, "score": 1.0, "moments": [{"at": 41.62, "sure": true}], "spelling": []}]
-```
-
-There is one entry for each reading. Put `in_sec`, `out_sec` and the new `media_id` into the clip and the moments into what was pinned. In the editor all of this is one click under Takes.
 
 The [skill](../skills/cutstorm/SKILL.md) has the whole way as code that runs, and [a sketch](../site/examples/sketch.html) shows how a page is written. The README describes [live pages](../README.md#live-pages), [takes](../README.md#takes), [inserts and sounds](../README.md#inserts-and-sound-effects) and [moves](../README.md#moves-of-the-frame).
 

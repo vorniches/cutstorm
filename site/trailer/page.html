@@ -26,61 +26,54 @@ const rem = (n) => `${n}rem`;
 const hit = (t, at, decay = 0.12) => (t < at ? 0 : Math.exp(-(t - at) / decay));
 const add = (html) => { root.insertAdjacentHTML("beforeend", html); return root.lastElementChild; };
 const typed = (text, t, from) => text.slice(0, Math.max(0, Math.floor((t - from) * DATA.speed)));
-const caret = (t, busy, size, color = "#d9f224") => `<i style="display:inline-block;width:${size * 0.5}rem;height:${size * 0.92}rem;margin-left:${size * 0.08}rem;vertical-align:-0.12em;background:${color};opacity:${busy || t % (BEAT * 2) < BEAT ? 1 : 0}"></i>`;
-
-function desk(read) {
-  const X = 80, guess = DATA.draft, said = DATA.voice, a0 = guess[0].start, b0 = said[0].start;
-  const K = 290; // Of the recording. The guess is longer and gets less room.
-  const next = (list, i) => list[i + 1]?.start ?? list[i].end + 0.12;
-  const at = (list, zero, i, k) => X + (list[i].start - zero) * k, wide = (list, i, k) => (next(list, i) - list[i].start) * k;
-  const titles = (read ? ["You read it<br>out loud.", "Everything lands<br>on your words."] : ["The script<br>goes in.", "The agent<br>sketches it."]).map((w) => add(`<div class="abs big" style="left:80rem;top:84rem;font-size:132rem">${w}</div>`));
-  const wave = add(`<div class="abs" style="left:0;top:455rem;height:110rem;width:100%"></div>`);
-  wave.innerHTML = DATA.wave.map((v, i) => `<b style="position:absolute;left:${X + (i * 0.04 + DATA.waveFrom - b0) * K}rem;width:6rem;top:${55 - v * 52}rem;height:${4 + v * 104}rem;background:#f6f4ef"></b>`).join("");
-  const bars = [...wave.children];
-  const chips = guess.map((w) => add(`<div class="abs" style="top:590rem;height:78rem;display:grid;place-items:center;font:600 31rem/1 UI;font-stretch:75%;background:#2f2f35;border-radius:6rem;white-space:nowrap;overflow:hidden">${w.text}</div>`));
-  const guy = guess.findIndex((w) => w.text === "guy"), near = guess.findIndex((w) => w.text === "with"), last = guess.length - 1;
-  const row = (top, text, css) => add(`<div class="abs" style="top:${top}rem;height:66rem;padding:0 18rem;display:flex;align-items:center;font:650 31rem/1 UI;border-radius:6rem;white-space:nowrap;overflow:hidden;${css}">${text}</div>`);
-  const train = row(700, "train", "background:#4a7fae"), man = row(700, "the guy under it", "background:#4a7fae"), zoom = row(788, "closer", "background:#d9f224;color:#121214");
-  const pins = [0, 1].map(() => add(`<b class="abs" style="width:5rem;background:#d9f224"></b>`));
-  const head = add(`<b class="abs" style="top:440rem;width:6rem;height:430rem;background:#fff"></b>`);
-  const log = add(`<div class="abs" style="left:80rem;top:905rem;font:500 38rem/1.5 UI;white-space:pre"></div>`);
-  const lines = read ? [[0.4, "POST /api/match", "found, word by word"], [4, "PUT /api/projects", "\u201cguy\u201d moved, so did the guy"]] : [[0.3, "POST /api/live", "20 words, no voice yet"], [4, "POST /api/live", "sketch.html"]];
-  return (t) => {
-    titles.forEach((e, i) => { const s = t - i * BAR; e.style.display = s >= 0 && (i || t < BAR) ? "" : "none"; e.style.clipPath = `inset(-10% ${(1 - out(s / 0.22)) * 100}% -10% 0)`; });
-    const k = read ? inOut((t - 0.15) / 0.5) : 0, now = DATA.waveFrom + t;
-    const place = (i) => { const [x, w] = [at(guess, a0, i, 245), wide(guess, i, 245)]; return [x + (at(said, b0, i, K) - x) * k, w + (wide(said, i, K) - w) * k]; };
-    chips.forEach((e, i) => { const [x, w] = place(i); const come = read ? 1 : out((t - 0.1 - i * 0.09) / 0.16);
-      e.style.left = rem(x); e.style.width = rem(w - 6); e.style.opacity = come; e.style.transform = `translateY(${(1 - come) * -60}rem)`;
-      const on = read && now >= said[i].start; e.style.background = on ? "#d9f224" : "#2f2f35"; e.style.color = on ? "#121214" : "#f6f4ef"; });
-    const g = place(guy)[0], n = place(near)[0], [lx, lw] = place(last), end = lx + lw - 6;
-    const second = read ? 1 : out((t - BAR) / 0.2), third = read ? 1 : out((t - BAR - BEAT * 2) / 0.2);
-    train.style.left = rem(X); train.style.width = rem(g - X - 5); man.style.left = rem(g); man.style.width = rem((end - g) * second); zoom.style.left = rem(n); zoom.style.width = rem((end - n) * third);
-    train.style.opacity = man.style.opacity = second > 0 ? 1 : 0; zoom.style.opacity = third > 0 ? 1 : 0;
-    pins.forEach((e, i) => { e.style.left = rem(i ? n : g); e.style.top = "580rem"; e.style.height = rem((i ? 274 : 186) * (i ? third : second)); });
-    wave.style.opacity = k; bars.forEach((b, i) => { b.style.opacity = i * 0.04 < t ? 1 : 0.3; });
-    head.style.left = rem(X + (now - b0) * K); head.style.opacity = read && now >= b0 ? 1 : 0;
-    log.innerHTML = lines.map(([beat, what, answer]) => { const s = beat * BEAT; if (t < s) return ""; const q = clamp((t - s) / 0.18);
-      return `<div><span style="color:#92929b">${what.slice(0, Math.ceil(what.length * q))}</span>${t > s + 0.25 ? `<span class="lime">   ${answer}</span>` : ""}</div>`; }).join("");
-  };
-}
+const caret = (t, busy, size) => `<i style="display:inline-block;width:${size * 0.5}rem;height:${size * 0.92}rem;margin-left:${size * 0.08}rem;vertical-align:-0.12em;background:#d9f224;opacity:${busy || t % (BEAT * 2) < BEAT ? 1 : 0}"></i>`;
 
 const scenes = {
   /** Somebody asks for something odd. */
-  ask: { bars: 2, make() {
-    const e = add(`<div class="abs" style="inset:0;background:#d9f224"></div><div class="abs" style="left:130rem;right:80rem;top:50%;transform-origin:0 50%;font:650 138rem/1.14 UI;font-stretch:86%;letter-spacing:-0.025em;color:#121214"></div>`);
+  ask: { bars: 2, alpha: true, make() {
+    add(`<div class="abs" style="inset:0;background:linear-gradient(90deg,rgba(12,12,14,.86),rgba(12,12,14,.62) 60%,rgba(12,12,14,.25))"></div>`);
+    const e = add(`<div class="abs" style="left:130rem;right:110rem;top:50%;transform-origin:0 50%;font:600 122rem/1.16 UI;font-stretch:88%;letter-spacing:-0.02em"></div>`);
     return (t) => {
       const text = typed(DATA.ask, t, 0.12);
       e.style.transform = `translateY(-50%) scale(${1 + t * 0.012})`;
-      e.innerHTML = `&gt; ${text.replace("\n", "<br>")}${caret(t, text.length < DATA.ask.length, 138, "#121214")}`;
+      e.innerHTML = `<span class="lime">&gt; </span>${text.replace("\n", "<br>")}${caret(t, text.length < DATA.ask.length, 122)}`;
     };
   } },
-  /** Beside the sketch: the words of the script, and what hangs on them. Nobody has read them yet. */
-  draft: { bars: 2, make: () => desk(false) },
-  /** The same words, as they were read. What hung on them has moved along. */
-  voice: { bars: 2, make: () => desk(true) },
+  /** The agent finds the place: the whole video, its cuts, and the part that stays. */
+  work: { bars: 2, make() {
+    const W = 1760, H = 260, n = DATA.tiles.length, total = DATA.duration;
+    const strip = add(`<div class="abs" style="left:80rem;top:250rem;width:${W}rem;height:${H}rem"></div>`);
+    const x = (s) => (s / total) * W;
+    strip.innerHTML = DATA.tiles.map((src, i) => { const s = ((i + 0.5) / n) * total; const on = s > DATA.part[0] && s < DATA.part[1];
+      return `<img src="${src}" data-on="${on ? 1 : 0}" style="position:absolute;left:${(i * W) / n}rem;width:${W / n + 0.5}rem;height:${H}rem;object-fit:cover">`; }).join("")
+      + DATA.cuts.map((c) => `<b class="cut" style="position:absolute;left:${x(c)}rem;top:-26rem;width:5rem;height:${H + 52}rem;background:#d9f224"></b><span class="num" style="position:absolute;left:${x(c)}rem;top:-74rem;font:600 27rem UI;color:#d9f224;transform:translateX(-50%)">${c.toFixed(1)}</span>`).join("")
+      + `<b class="box" style="position:absolute;top:-10rem;height:${H + 20}rem;border:10rem solid #d9f224;border-radius:8rem"></b><b class="head" style="position:absolute;top:-60rem;width:6rem;height:${H + 120}rem;background:#fff"></b>`;
+    const log = add(`<div class="abs" style="left:80rem;top:690rem;font:500 46rem/1.62 UI;white-space:pre"></div>`);
+    const [cuts, nums, tiles] = [".cut", ".num", "img"].map((q) => [...strip.querySelectorAll(q)]);
+    const box = strip.querySelector(".box"), head = strip.querySelector(".head");
+    const sweep = BAR;
+    return (t) => {
+      const p = clamp(t / sweep);
+      head.style.left = rem(p * W); head.style.opacity = p < 1 ? 1 : 0;
+      cuts.forEach((c, i) => { const at = (DATA.cuts[i] / total) * sweep; const k = out((t - at) / 0.16); c.style.transform = `scaleY(${k})`; nums[i].style.opacity = t > at ? 1 : 0; });
+      const chosen = t >= BAR;
+      const k = out((t - BAR) / 0.25);
+      const go = inOut((t - BAR * 1.72) / (BAR * 0.26));
+      tiles.forEach((i) => { const on = i.dataset.on === "1"; i.style.filter = chosen && !on ? `brightness(${1 - 0.8 * k}) saturate(${1 - k})` : `brightness(${0.75 + 0.25 * p + (on ? 0.9 * hit(t, BAR, 0.1) : 0)})`; });
+      const [a, b] = DATA.part.map(x);
+      box.style.opacity = chosen ? 1 : 0; box.style.left = rem(a - 10 - 160 * (1 - k)); box.style.width = rem(b - a + 20 + 320 * (1 - k));
+      // Into the part that stays.
+      const zoom = 1 + go * 7;
+      strip.style.transformOrigin = `${(a + b) / 2}rem ${H / 2}rem`;
+      strip.style.transform = `translate(${(960 - 80 - (a + b) / 2) * go}rem, ${(540 - 250 - H / 2) * go}rem) scale(${zoom})`;
+      log.style.opacity = 1 - go * 1.6;
+      log.innerHTML = DATA.log.map(([at, what, answer]) => { const s = at * BEAT; if (t < s) return ""; const q = clamp((t - s) / 0.18);
+        return `<div><span style="color:#92929b">${what.slice(0, Math.ceil(what.length * q))}</span>${t > s + 0.3 ? `<span class="lime">   ${answer}</span>` : ""}</div>`; }).join("");
+    };
+  } },
   /** Behind the finished video, which lies over the middle. */
   drop: { bars: 2, make() {
-    const words = [[0, "Written.", 0], [2, "Drawn.", 1], [4, "Voiced.", 0], [6, "Done.", 1]].map(([at, w, right]) => [at * BEAT, add(`<div class="abs big" style="top:${right ? 600 : 220}rem;${right ? "left:1320rem" : "right:1320rem"};font-size:${w.length > 7 ? 122 : 190}rem">${w}</div>`), right]);
+    const words = [[0, "Found.", 0], [2, "Cut.", 1], [4, "Captioned.", 0], [6, "Done.", 1]].map(([at, w, right]) => [at * BEAT, add(`<div class="abs big" style="top:${right ? 600 : 220}rem;${right ? "left:1320rem" : "right:1320rem"};font-size:${w.length > 7 ? 122 : 190}rem">${w}</div>`), right]);
     const flash = add(`<div class="abs" style="inset:0;background:#d9f224"></div>`);
     return (t) => {
       flash.style.opacity = hit(t, 0, 0.09) * 0.95;
@@ -100,7 +93,7 @@ const scenes = {
   } },
   /** Under the other videos. */
   others: { bars: 2, make() {
-    const e = add(`<div class="abs big" style="left:80rem;bottom:70rem;font-size:128rem">All of these began as a script.</div>`);
+    const e = add(`<div class="abs big" style="left:80rem;bottom:70rem;font-size:128rem">All of these went through it.</div>`);
     return (t) => { e.style.clipPath = `inset(-20% ${(1 - out((t - BEAT * 4) / 0.24)) * 100}% -20% 0)`; };
   } },
   /** Four blows. */
