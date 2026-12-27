@@ -66,6 +66,8 @@ class TranscribeResponse(BaseModel):
     job_id: str | None = None
     error: str | None = None
     project: "ProjectState | None" = None
+    # Of a part taken from a link: where in the original its first moment lies.
+    source_start_sec: float | None = None
 
 
 class FetchUrlRequest(BaseModel):
@@ -75,6 +77,21 @@ class FetchUrlRequest(BaseModel):
     generate_subs: bool = True
     # Take the video in as material for a project of clips, not as a project.
     as_media: bool = False
+    # Only this part of the video. It alone counts for the longest length that is allowed.
+    start_sec: float | None = Field(default=None, ge=0)
+    end_sec: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _part(self):
+        if (self.start_sec is None) != (self.end_sec is None):
+            raise ValueError("send both start_sec and end_sec, or neither")
+        if self.start_sec is not None and self.end_sec - self.start_sec < 0.1:
+            raise ValueError("end_sec has to come after start_sec")
+        return self
+
+    @property
+    def part(self) -> tuple[float, float] | None:
+        return None if self.start_sec is None else (self.start_sec, self.end_sec)
 
 
 class TranscriptSummary(BaseModel):

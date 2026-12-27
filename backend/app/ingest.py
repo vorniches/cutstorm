@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +16,7 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 
 from . import light, storage, ws
-from .models import ExtraAudioResponse, Segment, TranscribeResponse
+from .models import ExtraAudioResponse, Segment, TranscribeResponse, Word
 from .storage import (
     AUDIO_EXTS,
     MAX_UPLOAD_BYTES,
@@ -133,10 +134,13 @@ async def _run_transcribe_stream(
     cache_key: str,
     cancelled: dict,
     text: str | None = None,
+    part: tuple[float, float] | None = None,
+    filter_silence: bool = True,
 ) -> None:
     """Drive transcribe_stream in a worker thread, push each segment via WS.
     Also writes each segment to meta.json incrementally so a page reload can
-    recover the in-progress transcription state."""
+    recover the in-progress transcription state. Of a `part`, the words are put
+    among the others once all of them are there."""
     log.info("bg.transcribe start video_id=%s", video_id)
     t0 = time.perf_counter()
 
@@ -152,7 +156,7 @@ async def _run_transcribe_stream(
         edit_meta(video_id, lambda d: d.update(status=status, **more) if d.get("status") == "pending" else None)
 
     def on_segment(seg: Segment, idx: int, pct: int) -> None:
-        if cancelled["v"]:
+        if cancelled["v"] or part is not None:
             return  # a new run may be filling the same list already
         ws.push(jid, {
             "phase": "segment",
@@ -177,6 +181,8 @@ async def _run_transcribe_stream(
     def worker() -> tuple[list[Segment], str | None]:
         if cancelled["v"]:
             return [], None
+        if part is not None:
+            return _transcribe_part(media, part, language, model, text, filter_silence, on_progress, cancel_check)
         known = align_known_text(media, text, language) if text else None
         if known is not None:
             on_segment(known, 0, 100)
@@ -217,9 +223,21 @@ async def _run_transcribe_stream(
         ws.push(jid, {"phase": "transcribe_cancelled", "video_id": video_id})
         return
 
+    if part is not None:
+        def put(data: dict) -> None:
+            kept = _outside([Segment.model_validate(s) for s in data.get("segments") or []], part)
+            data["segments"] = [s.model_dump() for s in sorted([*kept, *segments], key=lambda s: s.start)]
+            data.update(status="done", percent=100, speech="found" if data["segments"] else "none_found")
+            data["language"] = data.get("language") or detected
+        edit_meta(video_id, put)
+        ws.push(jid, {"phase": "transcribe_done", "video_id": video_id, "percent": 100, "language": detected, "total_segments": len(segments)})
+        log.info("bg.transcribe part done video_id=%s from=%.2f to=%.2f segments=%d", video_id, *part, len(segments))
+        return
+
     # The segments are on disk already, with whatever the user edited meanwhile.
     update_meta(video_id, {
         "language": detected,
+        "speech": "found" if segments else "none_found",
         "_cache_key": cache_key,
         "status": "done",
         "percent": 100,
@@ -237,6 +255,46 @@ async def _run_transcribe_stream(
         "bg.transcribe done video_id=%s segments=%d elapsed=%.1fs",
         video_id, len(segments), time.perf_counter() - t0,
     )
+
+
+def _transcribe_part(
+    media: Path, part: tuple[float, float], language: str | None, model: str | None, text: str | None, filter_silence: bool,
+    on_progress, cancel_check,
+) -> tuple[list[Segment], str | None]:
+    """What is said between two times of a file, in the time of the file. Blocking."""
+    first, last = part
+    with tempfile.TemporaryDirectory(prefix="cutstorm-part-") as folder:
+        piece = Path(folder) / "part.wav"
+        subprocess.run(["ffmpeg", "-y", "-nostats", "-loglevel", "error", "-nostdin", "-ss", f"{first:.6f}", "-t", f"{last - first:.6f}",
+                        *sound_input(media), "-map", "0:a:0", "-ac", "1", "-ar", "16000", str(piece)], check=True, capture_output=True)
+        known = align_known_text(piece, text, language) if text else None
+        if known is not None:
+            found, detected = [known], language
+        else:
+            found, detected = transcribe_stream(piece, language=language, model_name=model, on_progress=on_progress,
+                                                cancel_check=cancel_check, filter_silence=filter_silence)
+    out = []
+    for s in found:
+        # Of silence, the model tells times that lie past the end.
+        words = [Word(start=first + w.start, end=min(first + w.end, last), text=w.text) for w in s.words if first + w.start < last]
+        if first + s.start < last and (words or not s.words):
+            said = " ".join(w.text for w in words) if len(words) < len(s.words) else s.text
+            out.append(Segment(start=first + s.start, end=min(first + s.end, last), text=said, words=words))
+    return out, detected
+
+
+def _outside(segments: list[Segment], part: tuple[float, float]) -> list[Segment]:
+    """The segments without what is said in a part. One that reaches over an edge of it keeps its other words."""
+    first, last = part
+    out = []
+    for s in segments:
+        if s.end <= first or s.start >= last:
+            out.append(s)
+            continue
+        for side in ([w for w in s.words if (w.start + w.end) / 2 < first], [w for w in s.words if (w.start + w.end) / 2 >= last]):
+            if side:
+                out.append(Segment(start=side[0].start, end=side[-1].end, text=" ".join(w.text for w in side), words=side))
+    return out
 
 
 def receive_upload(file: UploadFile, prefix: str) -> Path:
@@ -398,12 +456,12 @@ async def finalize_uploaded_media(
 
 def _start_transcription(
     video_id: str, media: Path, language: str | None, model: str | None, jid: str | None, cache_key: str,
-    text: str | None = None,
+    text: str | None = None, part: tuple[float, float] | None = None, filter_silence: bool = True,
 ) -> None:
     cancel_flag: dict = {"v": False}
     task = asyncio.get_running_loop().create_task(_run_transcribe_stream(
         video_id=video_id, media=media, language=language, model=model,
-        jid=jid, cache_key=cache_key, cancelled=cancel_flag, text=text,
+        jid=jid, cache_key=cache_key, cancelled=cancel_flag, text=text, part=part, filter_silence=filter_silence,
     ))
     transcribe_tasks[video_id] = (task, cancel_flag)
 
@@ -467,23 +525,32 @@ def add_picture(file: UploadFile) -> str:
             made.unlink(missing_ok=True)
 
 
-def transcribe_media(media_id: str, language: str | None, model: str | None, text: str | None = None) -> bool:
-    """Queue a new transcription of a media file. False when it has no sound."""
+def transcribe_media(
+    media_id: str, language: str | None, model: str | None, text: str | None = None,
+    part: tuple[float, float] | None = None, filter_silence: bool = True,
+) -> bool:
+    """Queue a new transcription of a media file, or of a part of it. False when it has no sound."""
     media = find_media_file(media_id)
     if media is None:
         raise HTTPException(status_code=404, detail="video not found")
-    if not probe(media).has_audio:
+    info = probe(media)
+    if not info.has_audio:
         return False
+    if part is not None and part[0] >= info.duration:
+        raise HTTPException(status_code=422, detail=f"from_sec is past the end of the file, which is {info.duration:.2f} s long")
     running = transcribe_tasks.get(media_id)
     if running is not None and not running[0].done():
+        if part is not None:
+            raise HTTPException(status_code=409, detail="this file is being listened to now: wait until its status is no longer pending")
         running[1]["v"] = True
         running[0].cancel()
     cache_key = json.dumps({"model": model, "language": language}, sort_keys=True)
     update_meta(media_id, {
-        "segments": [], "status": "pending", "percent": 0, "error": None, "model": model,
-        "job_id": media_id, "_cache_key": "__pending__",
+        "status": "pending", "percent": 0, "error": None, "job_id": media_id, "speech": None,
+        # The rest of the words stay when only a part is listened to again.
+        **({"segments": [], "model": model, "_cache_key": "__pending__"} if part is None else {}),
     })
-    _start_transcription(media_id, media, language, model, media_id, cache_key, text)
+    _start_transcription(media_id, media, language, model, media_id, cache_key, text, part, filter_silence)
     return True
 
 

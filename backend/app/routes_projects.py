@@ -383,6 +383,7 @@ async def api_create_project(
     if subtitle_track == "source" and spec.subtitles is not None:
         patch["segments"] = [s.model_dump() for s in segments]
         patch["language"] = detected
+        patch["speech"] = "found" if segments else "none_found"
     if spec.name:
         patch["original_filename"] = spec.name
     with projects.projects_lock:
@@ -399,6 +400,7 @@ async def api_create_project(
         "tracks": track_info,
         "subtitle_track": subtitle_track,
         "language": detected,
+        "speech": None if spec.subtitles is None else "found" if segments else "none_found",
         "segments": len(segments),
         "words": sum(len(s.words) for s in segments),
     }

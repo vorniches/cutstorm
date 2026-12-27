@@ -271,3 +271,51 @@ def test_fetch_url_error_classification(monkeypatch, fresh_uploads, raw, expecte
     r = client.post("/api/fetch-url", json={"url": "https://example.com/v"})
     assert r.status_code == expected_status, f"raw={raw!r} got={r.status_code} body={r.text}"
     assert expected_phrase.lower() in r.json()["detail"].lower()
+
+
+# ---------- a part of a video ----------
+
+
+def test_a_part_of_a_long_video(monkeypatch, fresh_uploads) -> None:
+    _mute_bg_transcribe(monkeypatch)
+    asked: list = []
+
+    class Spy(_FakeYDL):
+        duration = 3420.0
+
+        def extract_info(self, url, download=True):
+            if download:
+                asked.append(list(self.opts["download_ranges"]({}, self)))
+            return super().extract_info(url, download)
+
+    monkeypatch.setattr(url_import, "_yt_dlp", type("Fake", (), {"YoutubeDL": Spy}))
+    client = TestClient(app)
+
+    def fetch(**more):
+        return client.post("/api/fetch-url", json={"url": "https://example.com/film", "as_media": True, **more})
+
+    assert fetch().status_code == 413 and "start_sec" in fetch().json()["detail"]
+    r = fetch(start_sec=1200, end_sec=1205)
+    assert r.status_code == 200, r.text
+    assert r.json()["source_start_sec"] == 1200
+    assert asked == [[{"start_time": 1200, "end_time": 1205}]]
+    # The same part comes from the cache, and another one does not.
+    assert fetch(start_sec=1200, end_sec=1205).json()["source_start_sec"] == 1200
+    assert len(asked) == 1
+    # The file is 5 s long: it had to begin 3 s before what was asked for.
+    assert fetch(start_sec=1300, end_sec=1302).json()["source_start_sec"] == pytest.approx(1297, abs=0.1)
+    assert len(asked) == 2
+    assert fetch(start_sec=0, end_sec=2000).status_code == 413
+    assert fetch(start_sec=4000, end_sec=4001).status_code == 422
+
+
+@pytest.mark.parametrize("part", [{"start_sec": 5}, {"end_sec": 5}, {"start_sec": 5, "end_sec": 5}, {"start_sec": -1, "end_sec": 5}])
+def test_a_part_needs_both_ends_in_order(part) -> None:
+    with pytest.raises(ValidationError):
+        FetchUrlRequest(url="https://example.com/x", **part)
+
+
+def test_without_yt_dlp_it_says_so(monkeypatch, fresh_uploads) -> None:
+    monkeypatch.setattr(url_import, "_yt_dlp", None)
+    r = TestClient(app).post("/api/fetch-url", json={"url": "https://example.com/x"})
+    assert r.status_code == 503 and "yt-dlp" in r.json()["detail"]

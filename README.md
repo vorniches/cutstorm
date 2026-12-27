@@ -26,6 +26,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
 - [x] **Import a video**
     - [x] Drop a file (MP4, MOV, MKV, WebM, AVI, MP3, WAV, M4A, OGG, FLAC, AAC)
     - [x] Paste a URL (YouTube, X/Twitter, Vimeo, TikTok and anything else yt-dlp supports)
+    - [x] Take only a part of a long video from its URL (API)
     - [x] Re-upload same file, skip re-processing (content-hash cache)
     - [x] Re-import same URL, skip re-download
     - [x] Several files at once; editing starts while they upload
@@ -94,6 +95,7 @@ Everything — URL download, Whisper transcription, subtitle rendering, ffmpeg e
 - [x] **Script it**
     - [x] Create a ready-to-edit project in one API call: video, audio tracks, preset, subtitles
     - [x] Draw a live HTML page into a clip, words included (API)
+    - [x] Find where the shots of a video change (API)
     - [x] Change the settings of a live page and see them in the paused video at once
     - [x] Presets for style, placement and canvas (`shorts`: 9:16 karaoke)
 
@@ -148,6 +150,8 @@ PHONE_HOST=192.168.1.20 docker compose up
 If the page does not open on the phone: allow incoming connections for Python (or Docker) in the computer's firewall, try the other address the panel offers, and stay away from guest networks, which often keep devices apart. The computer has to stay awake; on a Mac Cut/Storm sees to that while the lid is open.
 
 ## Projects API
+
+**Agents:** [docs/agents.md](docs/agents.md) goes from a link to a finished clip, one request at a time.
 
 Another program can hand Cut/Storm a finished cut and get a project back that is ready for subtitle review and export. `POST /api/projects` takes a multipart form:
 
@@ -381,7 +385,7 @@ Environment variables (see `docker-compose.yml`):
 | `WHISPER_COMPUTE`     | `int8`       | CTranslate2 compute type (`int8`, `int8_float16`, `float16`).   |
 | `WHISPER_DEVICE`      | `cpu`        | `cpu` or `cuda`. CUDA needs nvidia-container-toolkit on host.   |
 | `WHISPERX_SKIP_ALIGN` | `0`          | `1` skips wav2vec2 alignment (faster, coarser word timing).     |
-| `MAX_FETCH_SEC`       | `900`        | Max duration for URL import. Longer → 413.                       |
+| `MAX_FETCH_SEC`       | `900`        | Max duration for URL import, of the video or of the part that is asked for. Longer → 413. |
 | `MAX_UPLOAD_BYTES`    | `2147483648` | Max upload size (2 GB default).                                 |
 | `EXPORT_KEEP_DAYS`    | `7`          | Days before an exported file is deleted; `0` keeps them. Projects stay. |
 | `ALLOWED_HOSTS`       | empty        | Extra host names the app is opened under, comma-separated.      |

@@ -369,6 +369,7 @@ def _raw_transcribe_stream(
     video: Path,
     language: Optional[str],
     model_name: Optional[str],
+    filter_silence: bool = True,
 ) -> Iterator[tuple[dict, object]]:
     """Yield (segment_dict, info) tuples from faster-whisper as they arrive."""
     model = _get_fw_model(model_name)
@@ -384,7 +385,7 @@ def _raw_transcribe_stream(
         # transcribing. VAD filter gives cleaner segment boundaries and avoids
         # the model inventing speech during silence.
         condition_on_previous_text=False,
-        vad_filter=True,
+        vad_filter=filter_silence,
     )
     for seg in segments:
         yield (
@@ -571,6 +572,7 @@ def transcribe_stream(
     on_segment: Optional[SegmentCb] = None,
     on_progress: Optional[ProgressCb] = None,
     cancel_check: Optional[CancelCheck] = None,
+    filter_silence: bool = True,
 ) -> tuple[list[Segment], Optional[str]]:
     """Streaming pipeline: each whisper segment is per-segment aligned and
     pushed via `on_segment(seg, index, percent)` as soon as its word timings
@@ -601,7 +603,7 @@ def transcribe_stream(
 
     want_align = not _skip_align()
 
-    for raw_seg, info in _raw_transcribe_stream(video, language, model_name):
+    for raw_seg, info in _raw_transcribe_stream(video, language, model_name, filter_silence):
         if cancel_check and cancel_check():
             log.info("transcribe_stream.cancelled after %d segments", len(out))
             return (out, detected_lang)

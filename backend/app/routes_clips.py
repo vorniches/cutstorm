@@ -11,12 +11,12 @@ import time
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from starlette.background import BackgroundTask
 
-from . import clips_export, export_jobs, light, live, projects, renderer, settings, silence, sound, storage, takes, timeline, ws
+from . import clips_export, cuts, export_jobs, light, live, projects, renderer, settings, silence, sound, storage, takes, timeline, ws
 from .ingest import add_picture, transcribe_media, transcribe_tasks
 from .models import AudioMix, ExportFormat, ExportRequest, ExtraTrackRef, GifQuality, Segment, Trim, Word
 from .projects import Output, Project
@@ -61,8 +61,20 @@ def media_info(media_id: str) -> dict | None:
         "alpha": False,
         **(data.get("probe") or _measured(media_id, path)),
         **{k: data.get(k) for k in ("duration", "width", "height", "language", "status", "percent", "error")},
+        "speech": _speech(data),
         "segments": data.get("segments") or [],
     }
+
+
+def _speech(data: dict) -> str | None:
+    """"found", "none_found", or None when nobody has listened to the end yet."""
+    if data.get("speech"):
+        return data["speech"]
+    if data.get("segments"):
+        return "found"
+    # Recognised before this was written down.
+    listened = data.get("status") == "done" and str(data.get("_cache_key", "")).startswith("{")
+    return "none_found" if listened else None
 
 
 def _load(project_id: str) -> Project:
@@ -185,6 +197,10 @@ def delete_project(project_id: str) -> dict:
 # ---------- media ----------
 
 
+# The longest part that is recognised without the filter.
+UNFILTERED_SEC = 60
+
+
 class Transcript(BaseModel):
     segments: list[Segment]
 
@@ -194,6 +210,22 @@ class TranscribeMedia(BaseModel):
     model: str | None = None
     # What the recording should say. It is timed directly when the reader kept to it.
     text: str | None = None
+    # Only this part of the file. Words outside of it stay as they are.
+    from_sec: float | None = Field(default=None, ge=0)
+    to_sec: float | None = Field(default=None, gt=0)
+    # Leave out what does not sound like speech. Without this, quiet or noisy words are found, and
+    # words that nobody said, so it can only be turned off for a short part.
+    filter_silence: bool = True
+
+    @model_validator(mode="after")
+    def _part(self):
+        if (self.from_sec is None) != (self.to_sec is None):
+            raise ValueError("send both from_sec and to_sec, or neither")
+        if self.from_sec is not None and self.to_sec - self.from_sec < 0.1:
+            raise ValueError("to_sec has to come after from_sec")
+        if not self.filter_silence and (self.from_sec is None or self.to_sec - self.from_sec > UNFILTERED_SEC):
+            raise ValueError(f"filter_silence can only be turned off for a part of at most {UNFILTERED_SEC} seconds: send from_sec and to_sec")
+        return self
 
 
 class Pauses(BaseModel):
@@ -299,9 +331,28 @@ def put_transcript(media_id: str, req: Transcript) -> dict:
 
 @router.post("/api/media/{media_id}/transcribe")
 async def post_transcribe(media_id: str, req: TranscribeMedia) -> dict:
-    """Progress and segments go over /ws/progress/<media_id>."""
+    """Progress and segments go over /ws/progress/<media_id>. When the `status` of the media is "done", its
+    `speech` says whether any was found."""
     validate_video_id(media_id)
-    return {"started": transcribe_media(media_id, req.language, req.model, req.text)}
+    part = None if req.from_sec is None else (req.from_sec, req.to_sec)
+    return {"started": transcribe_media(media_id, req.language, req.model, req.text, part, req.filter_silence)}
+
+
+@router.get("/api/media/{media_id}/cuts")
+def get_cuts(
+    media_id: str, first: float = Query(default=0, ge=0, alias="from"), last: float | None = Query(default=None, gt=0, alias="to"),
+    threshold: float = Query(default=0.2, ge=cuts.WEAKEST, le=1),
+) -> dict:
+    """Where the shots change: `at` and `frame` are those of the first frame of the new shot, `score` tells how large
+    the change is. Use `at` for in_sec, or for the out_sec of the shot before it. Dissolves are not found."""
+    validate_video_id(media_id)
+    data, path = projects.read_media(media_id), find_media_file(media_id)
+    if data is None or path is None or data.get("is_audio_only") or data.get("picture"):
+        raise HTTPException(status_code=404, detail="no such video")
+    last = float(data.get("duration") or 0) if last is None else last
+    if last - first > cuts.LONGEST:
+        raise HTTPException(status_code=422, detail=f"ask for at most {cuts.LONGEST} seconds at a time, with from and to")
+    return cuts.find(media_id, path, first, last, threshold)
 
 
 class Match(BaseModel):

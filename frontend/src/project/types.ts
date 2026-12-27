@@ -181,6 +181,8 @@ export type Media = {
   status: "pending" | "done" | "cancelled" | "error" | "stale" | null;
   percent: number | null;
   error: string | null;
+  /** Whether somebody speaks in it. Null while nobody has listened to all of it. */
+  speech?: "found" | "none_found" | null;
   segments: Segment[];
   /** Only for files drawn from a page. */
   live?: Live | null;

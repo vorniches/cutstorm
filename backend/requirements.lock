@@ -1,7 +1,7 @@
 # Versions the app is built and tested with; pip reads them as constraints (-c).
-# yt-dlp is left out on purpose: sites change all the time and only a recent one works.
+# yt-dlp, yt-dlp-ejs and deno are left out on purpose: sites change all the time and only recent ones work.
 # Update: cd backend && uv pip compile pyproject.toml --extra test --universal --python-version 3.11 --upgrade -o requirements.lock
-# then remove the yt-dlp entry again and keep this comment.
+# then remove their entries again and keep this comment.
 aiohappyeyeballs==2.6.1
     # via
     #   -c /dev/fd/12
@@ -48,7 +48,7 @@ av==17.0.0
     # via
     #   -c /dev/fd/12
     #   faster-whisper
-certifi==2026.2.25
+certifi==2026.11.20
     # via
     #   -c /dev/fd/12
     #   httpcore
