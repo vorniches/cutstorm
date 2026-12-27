@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import timeline
+from . import frames as frames_mod, timeline
 from .export_jobs import ExportJob
 from .ffmpeg_graph import to_sdr
 from .moving import moving_steps
@@ -60,7 +60,7 @@ class _Picture:
         chain = ",".join([*([] if still else [f"fps={fps}:start_time=0"]), *(to_sdr() if info.hdr else []), *steps, "format=yuva420p"])
         self._errors = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(
-            ["ffmpeg", "-nostats", "-loglevel", "error", "-nostdin", *([] if still else [*info.reader, "-ss", f"{i.in_sec:.6f}"]), "-i", str(path),
+            ["ffmpeg", "-nostats", "-loglevel", "error", "-nostdin", *([] if still else [*info.reader, *frames_mod.seek(frames_mod.on_screen(path, i.in_sec))]), "-i", str(path),
              "-map", "0:v:0", "-vf", chain, "-frames:v", str(frames), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuva420p", "pipe:1"],
             stdout=subprocess.PIPE, stderr=self._errors,
         )

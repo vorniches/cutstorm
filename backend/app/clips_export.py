@@ -22,7 +22,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import canvas as canvas_mod, renderer, sound, timeline
+from . import canvas as canvas_mod, frames, renderer, sound, timeline
 from .canvas import hex_to_ffmpeg_color
 from .export_jobs import ExportJob
 from .ffmpeg_graph import audio_mix, to_sdr
@@ -164,7 +164,7 @@ class PictureFeed:
             cmd += ["-f", "lavfi", "-i", f"color=c={hex_to_ffmpeg_color(self.canvas.bg_color)}:s={w}x{h}:r={p.fps}"]
             chain = "format=yuv420p"
         else:
-            cmd += [*info.reader, "-ss", f"{p.clip.in_sec:.6f}", "-i", str(path), "-map", "0:v:0"]
+            cmd += [*info.reader, *frames.seek(frames.on_screen(path, p.clip.in_sec)), "-i", str(path), "-map", "0:v:0"]
             fitted = (moving_filter(self.canvas, p, info, self.target, self.fit_of(p.clip)) if p.clip.moves
                       else clip_filter(self.canvas, p.clip, info, self.target, self.fit_of(p.clip)))
             chain = f"fps={p.fps}:start_time=0,{fitted}"
@@ -389,7 +389,7 @@ def render(
     if first.is_audio_only and canvas.preset == "source":
         canvas = canvas.model_copy(update={"preset": "9:16"})
     target = target_size(canvas, first)
-    frames = sum(p.frames for p in placed)
+    count = sum(p.frames for p in placed)
 
     segments: list[Segment] = []
     if output.captions.enabled:
@@ -409,7 +409,7 @@ def render(
         if mixed is not None and output.loudness is not None:
             job.raise_if_cancelled()
             sound.master(mixed, output.loudness)
-        report = (lambda n: None) if overlay else (lambda n: on_progress(min(99, n * 100 // frames)))
+        report = (lambda n: None) if overlay else (lambda n: on_progress(min(99, n * 100 // count)))
         layer = InsertLayer(shown, media, canvas.bg_color, target, fps, job)
         feed = PictureFeed(placed, media, canvas, target, job, report, layer, project.fit_of)
         cmd = ["ffmpeg", "-y", "-nostats", "-loglevel", "error",
@@ -435,15 +435,15 @@ def render(
         cmd += ["-filter_complex", ";".join(filter(None, [picture, audio_chain])), "-map", "[v]", *audio_args,
                 *h264_args(*target, fps), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                 # Counted, not "-shortest", which can drop the last frames.
-                "-frames:v", str(frames), "-t", f"{float(frames / fps):.6f}", str(out)]
-        log.info("clips_export clips=%d frames=%d fps=%s target=%dx%d overlay=%s", len(clips), frames, fps, *target, overlay)
+                "-frames:v", str(count), *frames.lasting(float(count / fps)), str(out)]
+        log.info("clips_export clips=%d frames=%d fps=%s target=%dx%d overlay=%s", len(clips), count, fps, *target, overlay)
         feed.start()
         try:
             if overlay:
                 captions = output.captions
                 state = renderer.build_render_state(
                     segments, captions.style, captions.position, captions.size, canvas,
-                    *target, float(frames / fps), False, watermark=watermark,
+                    *target, float(count / fps), False, watermark=watermark,
                 )
                 renderer.run_with_overlay(
                     cmd, state, fps=fps, segments=segments, style=captions.style,

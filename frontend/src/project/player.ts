@@ -57,6 +57,11 @@ const PATIENCE = 4000;
 /** Nor for the audio of the browser. */
 const WAKING = 500;
 
+/** A moment this close before a frame, in parts of a frame, means that frame. As `NEARLY` in `frames.py` of the server. */
+const NEARLY = 0.1;
+/** How long a frame of a file lasts. */
+const frameOf = (m: Media): number => (m.is_audio_only ? 0 : m.fps ? m.fps[1] / m.fps[0] : 0.02);
+
 /** Not on the server yet: only this page has it. */
 export const isUploading = (id: string): boolean => {
   const u = useUploads.getState()[id];
@@ -252,7 +257,14 @@ class Player {
     const m = this.media(i);
     if (deck === this.decks[this.front]) this.now = t;
     deck.at = m ? i : -1;
-    if (m) deck.open(mediaUrl(m), t);
+    if (m) deck.open(mediaUrl(m), t + frameOf(m) * NEARLY);
+  }
+
+  /** The middle of the last frame that the export of a clip shows. */
+  private lastOf(i: number): number {
+    const { clip, start, end } = this.plan!.placed[i];
+    const m = this.media(i);
+    return Math.max(clip.in_sec, clip.in_sec + end - start - (m ? frameOf(m) : 0) / 2);
   }
 
   seek(time: number): void {
@@ -263,7 +275,9 @@ class Player {
     const m = this.media(this.index);
     const back = this.decks[1 - this.front];
     if (m && !this.decks[this.front].shows(mediaUrl(m)) && back.shows(mediaUrl(m))) this.swap();
-    this.stand(this.decks[this.front], this.index, sourceTime(plan.placed[this.index], t));
+    const at = sourceTime(plan.placed[this.index], t);
+    // At the very end the last frame is seen, not the one after it.
+    this.stand(this.decks[this.front], this.index, t >= plan.placed[this.index].end - 1e-6 ? Math.min(at, this.lastOf(this.index)) : at);
     usePlayer.setState({ time: t, peeking: false });
     this.layout();
     this.prepare();
@@ -475,6 +489,10 @@ class Player {
       const next = this.index + 1;
       if (next >= plan.placed.length) {
         this.pause();
+        const [front, last] = [this.decks[this.front], this.lastOf(this.index)];
+        const m = this.media(this.index);
+        // The picture can be a little ahead of the sound, or far behind on a busy computer.
+        if (m && !front.over(last) && Math.abs(front.el.currentTime - last) > frameOf(m) / 2) this.stand(front, this.index, last);
         usePlayer.setState({ time: p.end });
         return;
       }

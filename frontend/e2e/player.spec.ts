@@ -1,6 +1,6 @@
 /** The buttons under the video. */
 import type { Page } from "@playwright/test";
-import { expect, files, isPhone, start, test, time } from "./helpers";
+import { expect, files, isPhone, saved, start, test, time } from "./helpers";
 
 const state = (page: Page) => page.evaluate(() => {
   const { usePlayer } = (window as any).cutstormPlayer;
@@ -149,4 +149,27 @@ test("keys of the player", async ({ page }) => {
   expect((await state(page)).muted).toBe(true);
   await page.keyboard.press("r");
   expect((await state(page)).loop).toMatchObject({ what: "clip" });
+});
+
+test("the edges of a clip show the frames that the export has", async ({ page }) => {
+  await open(page, [files.long()]);
+  // The file has 30 frames a second. The clip shows its frames 20 to 59, though it is written a little too early.
+  const project = await saved(page);
+  Object.assign(project.outputs[0].clips[0], { in_sec: 0.666, out_sec: 2 });
+  await page.request.put(`/api/projects/${project.id}`, { data: { base_revision: project.revision, project } });
+  await page.reload();
+  await page.getByTestId("editor").waitFor();
+  const frame = () => page.evaluate(() => {
+    const { player } = (window as any).cutstormPlayer;
+    const { el } = player.decks[player.front];
+    return el.seeking ? -1 : Math.floor(el.currentTime * 30 + 1e-3);
+  });
+  await seek(page, 0);
+  await expect.poll(frame).toBe(20);
+  await seek(page, 40 / 30);
+  await expect.poll(frame).toBe(59);
+  await seek(page, 0.9);
+  await page.getByTestId("play").click();
+  await expect.poll(async () => (await state(page)).playing).toBe(false);
+  await expect.poll(frame).toBe(59);
 });
