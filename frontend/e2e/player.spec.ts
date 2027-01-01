@@ -58,6 +58,49 @@ test("a clip and a cut are repeated", async ({ page }) => {
   expect((await state(page)).loop).toBeNull();
 });
 
+test("the whole video is repeated without a gap", async ({ page }) => {
+  await open(page);
+  const { total } = await page.evaluate(() => ({ total: (window as any).cutstormPlayer.usePlayer.getState().duration }));
+  // The first play of all lets the waiting clip run on for a moment. That is not a matter of repeating.
+  await page.getByTestId("play").click();
+  await expect.poll(() => at(page)).toBeGreaterThan(0.3);
+  await page.getByTestId("play").click();
+  await seek(page, total - 1.5);
+  await page.getByTestId("repeat-video").click();
+  await page.getByTestId("play").click();
+  await expect.poll(() => at(page)).toBeGreaterThan(total - 1.2);
+  const seen = await page.evaluate(async () => {
+    const { player, usePlayer } = (window as any).cutstormPlayer;
+    let [stops, laps, last] = [0, 0, usePlayer.getState().time];
+    let [far, step] = [0, 0];
+    let before = performance.now();
+    const until = before + 5000;
+    while (performance.now() < until && !(laps && last > 1)) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const now = performance.now();
+      const { time, duration } = usePlayer.getState();
+      if (!player.mixer.running) stops++;
+      if (time < last) {
+        laps++;
+        // The clock of the sound went on over the seam.
+        step = Math.abs(time + duration - last - (now - before) / 1000);
+        last = time;
+      }
+      if (laps && time > 0.5) far = Math.max(far, Math.abs(player.decks[player.front].el.currentTime - time));
+      [last, before] = [time, now];
+    }
+    const starts = [...player.mixer.playing.keys()].filter((k: string) => k.startsWith("1 ")).length;
+    return { stops, laps, far, step, starts };
+  });
+  expect(seen).toMatchObject({ stops: 0, laps: 1 });
+  expect(seen.starts).toBeGreaterThan(0);
+  expect(seen.step).toBeLessThan(0.08);
+  expect(seen.far).toBeLessThan(0.25);
+  expect((await state(page)).playing).toBe(true);
+  await page.getByTestId("repeat-video").click();
+  expect((await state(page)).loop).toBeNull();
+});
+
 test("played faster, it keeps its pitch and the picture", async ({ page }) => {
   await open(page, [files.long()]);
   await page.getByTestId("listening").click();

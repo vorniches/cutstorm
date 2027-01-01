@@ -39,7 +39,9 @@ export function InsertLayer({ shown, target, background }: { shown: Shown[]; tar
   const near = usePlayer((s) => {
     if (s.peeking) return "";
     const t = Math.min(s.time, s.duration - 1e-3) + 1e-6;
-    return shown.map((x) => (t < x.from - EARLY || t >= x.to ? " " : t < x.from ? "-" : "+")).join("");
+    // The video is repeated: near its end, its beginning is next.
+    const next = s.loop?.what === "video" ? t - s.duration : -Infinity;
+    return shown.map((x) => (t >= x.from - EARLY && t < x.to ? (t < x.from ? "-" : "+") : next >= x.from - EARLY ? "-" : " ")).join("");
   });
   return (
     <div className="inserts">

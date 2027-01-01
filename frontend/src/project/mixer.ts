@@ -101,6 +101,10 @@ export class Mixer {
   private wave = new Float32Array(2048);
   private loudness = 1;
   private rate = 1;
+  /** The output begins again after so many seconds, without a gap. 0: it ends. */
+  round = 0;
+  /** How often it has begun again. */
+  private lap = 0;
   running = false;
 
   /** How loud it is here. The export knows nothing of it. */
@@ -177,8 +181,8 @@ export class Mixer {
     this.lanes = lanes;
     if (!kept) this.fast = null;
     if (same) {
-      for (const l of lanes) {
-        const c = this.channels.get(l.key);
+      for (const l of lanes) for (const lap of [this.lap, this.lap + 1]) {
+        const c = this.channels.get(`${lap} ${l.key}`);
         if (c) c.volume.gain.setTargetAtTime(l.volume, this.ctx!.currentTime, 0.01);
       }
     }
@@ -213,6 +217,19 @@ export class Mixer {
     this.channels.clear();
   }
 
+  /** The output is over and goes on from its beginning, whose first sounds were handed over already. */
+  again(): void {
+    for (const [key, c] of this.channels) {
+      if (!key.startsWith(`${this.lap} `)) continue;
+      c.last.disconnect();
+      this.channels.delete(key);
+    }
+    this.lap++;
+    this.zero += frames(this.round);
+    this.from -= this.round;
+    this.last -= this.round;
+  }
+
   /** What is heard now, in seconds of the output. */
   time(): number {
     if (!this.running) return this.last;
@@ -242,7 +259,8 @@ export class Mixer {
     const wanted = new Set<string>();
     for (const lane of this.lanes) {
       if (!lane.volume) continue;
-      for (const c of chunks(lane, frames(t), frames(t + EARLY))) {
+      const over = this.round ? t + EARLY - this.round : 0;
+      for (const c of [...chunks(lane, frames(t), frames(t + EARLY)), ...(over > 0 ? chunks(lane, 0, frames(over)) : [])]) {
         const piece = this.pieces.get(c.url);
         wanted.add(c.url);
         if (!piece) void this.fetch(c.url);
@@ -251,7 +269,7 @@ export class Mixer {
           this.pieces.delete(c.url);
           this.pieces.set(c.url, piece);
         }
-        if ((!piece || piece === "coming") && c.at < frames(t + AHEAD)) here = false;
+        if ((!piece || piece === "coming") && c.at < frames(t + AHEAD) && c.at + c.count > frames(t)) here = false;
       }
     }
     for (const [url, piece] of this.pieces) {
@@ -291,25 +309,32 @@ export class Mixer {
       return this.handOverFaster();
     }
     const soonest = Math.ceil((this.ctx!.currentTime + 0.005) * RATE) - this.zero;
-    this.handOver(soonest, Math.max(soonest, frames(now)) + frames(AHEAD));
+    const until = Math.max(soonest, frames(now)) + frames(AHEAD);
+    this.handOver(soonest, until);
+    const round = frames(this.round);
+    if (round && until > round) this.handOver(Math.max(0, soonest - round), until - round, 1);
   }
 
-  private handOver(soonest: number, until: number): void {
+  /** `on` is 1 for the beginning that follows the end. */
+  private handOver(soonest: number, until: number, on = 0): void {
     const ctx = this.ctx!;
+    const lap = this.lap + on;
+    const zero = this.zero + on * frames(this.round);
     for (const lane of this.lanes) {
       if (!lane.volume) continue;
       for (const c of chunks(lane, soonest, until)) {
         const piece = this.pieces.get(c.url);
-        if (this.playing.has(c.id) || typeof piece !== "object") continue;
+        const id = `${lap} ${c.id}`;
+        if (this.playing.has(id) || typeof piece !== "object") continue;
         const late = Math.max(0, soonest - c.at);
         const count = Math.min(c.count, piece.length - c.skip) - late;
         if (count <= 0) continue;
         const node = ctx.createBufferSource();
         node.buffer = piece;
-        node.connect(this.channel(lane, soonest).volume);
-        node.onended = () => this.playing.get(c.id) === node && !(this.last < (c.at + c.count) / RATE) && this.playing.delete(c.id);
-        node.start((this.zero + c.at + late) / RATE, (c.skip + late) / RATE, count / RATE);
-        this.playing.set(c.id, node);
+        node.connect(this.channel(lane, soonest, lap, zero).volume);
+        node.onended = () => this.playing.get(id) === node && (lap < this.lap || !(this.last < (c.at + c.count) / RATE)) && this.playing.delete(id);
+        node.start((zero + c.at + late) / RATE, (c.skip + late) / RATE, count / RATE);
+        this.playing.set(id, node);
       }
     }
   }
@@ -369,8 +394,9 @@ export class Mixer {
     }
   }
 
-  private channel(lane: Lane, now: number): Channel {
-    const found = this.channels.get(lane.key);
+  private channel(lane: Lane, now: number, lap: number, zero: number): Channel {
+    const key = `${lap} ${lane.key}`;
+    const found = this.channels.get(key);
     if (found) return found;
     const ctx = this.ctx!;
     const volume = ctx.createGain();
@@ -384,7 +410,7 @@ export class Mixer {
     };
     const { start, end, fadeIn = 0, fadeOut = 0, corners } = lane;
     const t0 = Math.max(start, now / RATE);
-    const when = (t: number) => this.zero / RATE + t;
+    const when = (t: number) => zero / RATE + t;
     if (fadeIn || fadeOut) {
       const at = (t: number) => Math.max(0, Math.min(1, fadeIn ? (t - start) / fadeIn : 1, fadeOut ? (end - t) / fadeOut : 1));
       const gain = add();
@@ -399,7 +425,7 @@ export class Mixer {
     }
     last.connect(this.out());
     const made = { volume, last };
-    this.channels.set(lane.key, made);
+    this.channels.set(key, made);
     return made;
   }
 }

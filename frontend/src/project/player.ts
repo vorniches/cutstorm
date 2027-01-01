@@ -10,7 +10,7 @@ import type { CanvasConfig } from "../captions/types";
 import type { Effect, Media, Source } from "./types";
 
 /** What is played over and over: a clip, or the moments around the cut before it. */
-export type Loop = { what: "clip" | "cut"; clip: string };
+export type Loop = { what: "clip" | "cut"; clip: string } | { what: "video" };
 
 type State = {
   time: number; playing: boolean; duration: number; peeking: boolean;
@@ -235,7 +235,7 @@ class Player {
     this.plan = plan;
     const same = this.mixer.set(plan ? lanesOf(plan) : []);
     const duration = plan ? durationOf(plan.placed) : 0;
-    usePlayer.setState((s) => ({ duration, loop: s.loop && plan?.placed.some((p) => p.clip.id === s.loop!.clip) ? s.loop : null }));
+    usePlayer.setState((s) => ({ duration, loop: s.loop && plan?.placed.some((p) => s.loop!.what === "video" || p.clip.id === s.loop!.clip) ? s.loop : null }));
     // Only a volume or a look was changed: what plays goes on.
     if (same && plan && before && plan.placed === before.placed && plan.media === before.media && usePlayer.getState().playing) return this.layout();
     for (const d of this.decks) d.at = -1;
@@ -309,7 +309,7 @@ class Player {
     const { placed } = this.plan!;
     let i = this.index + 1;
     while (i < placed.length && continues(placed[i - 1].clip, placed[i].clip)) i++;
-    return i < placed.length ? i : -1;
+    return i < placed.length ? i : usePlayer.getState().loop?.what === "video" ? 0 : -1;
   }
 
   private prepare(): void {
@@ -382,18 +382,20 @@ class Player {
 
   private range(): [number, number] | null {
     const { loop, duration } = usePlayer.getState();
+    if (loop?.what === "video") return [0, duration];
     const p = loop && this.plan?.placed.find((x) => x.clip.id === loop.clip);
     if (!p) return null;
     return loop.what === "clip" ? [p.start, p.end] : [Math.max(0, p.start - AROUND), Math.min(duration, p.start + AROUND)];
   }
 
-  /** Repeat a clip, by its id, or the cut that is nearest. */
+  /** Repeat the whole video, a clip, by its id, or the cut that is nearest. */
   repeat(what: Loop["what"] | null, clip?: string): void {
     const { placed } = this.plan ?? { placed: [] };
     const { time } = usePlayer.getState();
     const cut = placed.slice(1).sort((a, b) => Math.abs(a.start - time) - Math.abs(b.start - time))[0];
     const id = what === "clip" ? clip ?? placed[this.index]?.clip.id : cut?.clip.id;
-    usePlayer.setState({ loop: what && id ? { what, clip: id } : null });
+    usePlayer.setState({ loop: what === "video" ? { what } : what && id ? { what, clip: id } : null });
+    if (placed.length) this.prepare();
     const range = this.range();
     if (range && (time < range[0] || time >= range[1])) this.seek(range[0]);
   }
@@ -481,9 +483,21 @@ class Player {
       mixer.start(time, this.slow.start);
       this.setOff = { what: "start", at: now };
     }
-    const time = mixer.time();
+    let time = mixer.time();
     const range = this.range();
-    if (range && time >= range[1] - 1e-6) return this.seek(range[0]);
+    const { loop, duration } = usePlayer.getState();
+    // The whole video goes on without a gap, as where it is published. Played faster, it has to begin anew.
+    const round = loop?.what === "video" && mixer.speed === 1;
+    mixer.round = round ? duration : 0;
+    if (round && time >= duration - 1e-6) {
+      mixer.again();
+      time = mixer.time();
+      if (!this.goTo(0)) {
+        this.wait();
+        usePlayer.setState({ time: 0 });
+        return;
+      }
+    } else if (range && time >= range[1] - 1e-6) return this.seek(range[0]);
     let p = plan.placed[this.index];
     while (time >= p.end - 1e-6) {
       const next = this.index + 1;
@@ -533,15 +547,18 @@ class Player {
     const [front, back] = [this.decks[this.front], this.decks[1 - this.front]];
     const from = placed[this.index].clip;
     const { clip } = placed[next];
+    const again = next <= this.index;
     this.index = next;
     this.now = clip.in_sec;
-    if (continues(from, clip) && !front.el.ended) {
+    if (!again && continues(from, clip) && !front.el.ended) {
       this.layout();
       return true;
     }
     if (back.at === next) {
       this.swap();
       front.rest();
+      // It stands at the end of its clip, not where that begins.
+      if (again) front.at = -1;
       this.setOff = { what: "cut", at: performance.now() };
     } else this.stand(front, next, clip.in_sec);
     this.layout();

@@ -7,6 +7,8 @@ import { clock, Icon } from "./ui";
 
 export function Transport() {
   const { time, playing, duration, speed, loop, full } = usePlayer();
+  const round = loop?.what === "video";
+  const part = loop && !round;
   const [open, setOpen] = useState(false);
   useFullScreen(full);
   const row = useRef<HTMLDivElement>(null);
@@ -38,8 +40,10 @@ export function Transport() {
         {button("cut-on", "To the next cut", "cut-after", () => player.toCut(1))}
       </div>
       <div>
-        <button type="button" className={`icon${open || loop || speed !== 1 ? " on" : ""}`} onClick={() => setOpen(!open)} aria-label="Speed, repeat and volume" title="Speed, repeat and volume" aria-expanded={open} data-testid="listening">
-          {speed !== 1 ? <b>{speed}×</b> : <Icon name={loop ? "repeat" : "speed"} />}
+        <button type="button" className={`icon${round ? " on" : ""}`} onClick={() => player.repeat(round ? null : "video")} aria-label="Repeat the video" title="Repeat the video: the end goes on into the beginning"
+          aria-pressed={round} data-testid="repeat-video"><Icon name="repeat" /></button>
+        <button type="button" className={`icon${open || part || speed !== 1 ? " on" : ""}`} onClick={() => setOpen(!open)} aria-label="Speed, repeat and volume" title="Speed, repeat and volume" aria-expanded={open} data-testid="listening">
+          {speed !== 1 ? <b>{speed}×</b> : <Icon name={part ? "repeat" : "speed"} />}
         </button>
         <Volume />
         {button(full ? "small" : "full", full ? "Leave full screen" : "Full screen", "full-screen", () => {

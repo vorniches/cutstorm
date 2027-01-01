@@ -333,7 +333,7 @@ The watermark is on until the user turns it off there, by hand. It is not a part
 
 ### Playing
 
-Stop goes back to where playing was started, and a second press to the beginning. The buttons beside it go from cut to cut. The menu on the right plays at up to twice the speed without raising voices, and repeats the clip or two seconds on both sides of the nearest cut while you work on it. The volume and the switch next to it are only for listening: nothing of that is in the export. The level above the slider is that of the video itself, and it turns red when the sound is too loud for a file. The "?" at the top lists the keys.
+Stop goes back to where playing was started, and a second press to the beginning. The buttons beside it go from cut to cut. The menu on the right plays at up to twice the speed without raising voices, and repeats the clip or two seconds on both sides of the nearest cut while you work on it. The button beside it repeats the whole video, and its end goes on into its beginning without a gap: that is how a loop is checked. The volume and the switch next to it are only for listening: nothing of that is in the export. The level above the slider is that of the video itself, and it turns red when the sound is too loud for a file. The "?" at the top lists the keys.
 
 ### Music, voice and loudness
 
